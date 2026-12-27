@@ -5,14 +5,17 @@
 # client (as root), on MySQL or MariaDB:
 #   avatar-restore.sh (--uid UID | --email EMAIL | both) --id ID --base FXA_PROFILE_URL | <client>
 #   avatar-restore.sh --uid-of EMAIL | <client>   the uid of a verified email, nothing changed
-# UID and ID are checked here (32 hex characters), BASE too (http:// or https://). EMAIL and BASE
+# UID and ID are checked here (32 hex characters), BASE too (http:// or https://, one line). All four
 # reach the SQL as hex (X'…'), so no character of theirs, a quote or a backslash, can end the
 # string, whatever the server's sql_mode: an address from a user's message is safe to paste.
 # On a mistake it prints the reason, nothing on stdout, and exits 2.
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "avatar-restore: $*" >&2; exit 2; }
 usage() { die "usage: avatar-restore.sh (--uid UID | --email EMAIL) --id ID --base FXA_PROFILE_URL, or --uid-of EMAIL"; }
-hex32() { printf '%s' "$1" | grep -Eqx '[0-9A-Fa-f]{32}'; }
+# the whole value, not line by line (grep -x would pass "<32 hex>\n<anything>")
+hex32() { case $1 in *[!0-9A-Fa-f]*) return 1 ;; esac; [ "${#1}" -eq 32 ]; }
+nl='
+'
 # CONVERT(X'<the bytes>' USING utf8mb4): a string of any bytes, without quoting
 sqlstr() { printf "CONVERT(X'%s' USING utf8mb4)" "$(printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n')"; }
 
@@ -39,10 +42,12 @@ fi
 [ -n "${uid}${email}" ] || die "--uid or --email: the account's uid (avatar-owners.sh), or one of its verified emails"
 [ -z "${uid}" ] || hex32 "${uid}" || die "--uid: 32 hex characters, not ${uid}"
 hex32 "${id}" || die "--id: 32 hex characters, the name of the picture's file, not ${id}"
-printf '%s' "${base}" | grep -Eqx '[Hh][Tt][Tt][Pp][Ss]?://[^/[:space:]]+(/[^[:space:]]*)?' ||
+url() { case $1 in *"${nl}"*) return 1 ;; esac; printf '%s' "$1" | grep -Eqx '[Hh][Tt][Tt][Pp][Ss]?://[^/[:space:]]+(/[^[:space:]]*)?'; }
+url "${base}" ||
   die "--base: your FXA_PROFILE_URL, e.g. https://profile.example.com, not ${base}"
 
-if [ -n "${uid}" ]; then u="'${uid}'"; else u=NULL; fi
+# uid and id are checked above, and go as hex too
+if [ -n "${uid}" ]; then u=$(sqlstr "${uid}"); else u=NULL; fi
 if [ -n "${email}" ]; then e=$(sqlstr "${email}"); else e=NULL; fi
-echo "SET @uid = ${u}, @email = ${e}, @id = '${id}', @base = $(sqlstr "${base}");"
+echo "SET @uid = ${u}, @email = ${e}, @id = $(sqlstr "${id}"), @base = $(sqlstr "${base}");"
 cat "${here}/avatar-restore.sql"
