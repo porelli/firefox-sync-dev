@@ -1683,7 +1683,7 @@ PY
   [[ "${got}" == "200 $([[ "${avatar_fix}" == 1 ]] && echo "${avatar_url}" || echo "https://profile.fxa.test/v1/avatar/${alice:0:1}")" ]] \
     || fail "alice's profile with FXA_AVATAR_FIX=${avatar_fix}: ${got}"
   avatar_sql() { kubectl exec -i "${DB_POD}" -- sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
-  avatar_restore() { { echo "SET @email = '$1', @id = '$2', @base = 'https://profile.fxa.test';"; cat "${REPO_ROOT}/db/mysql/repair/avatar-restore.sql"; } | avatar_sql; }
+  avatar_restore() { { echo "SET @email = '$1', @id = '$2', @base = '${BASE:-https://profile.fxa.test}';"; cat "${REPO_ROOT}/db/mysql/repair/avatar-restore.sql"; } | avatar_sql; }
   local alice_uid other
   alice_uid=$(echo "SELECT LOWER(HEX(uid)) FROM fxa.accounts WHERE normalizedEmail = '${alice}';" | avatar_sql)
   other=$(echo "SELECT normalizedEmail FROM fxa.accounts WHERE normalizedEmail <> '${alice}' LIMIT 1;" | avatar_sql)
@@ -1693,32 +1693,43 @@ PY
     local binlogs
     binlogs=$(mktemp -d)
     kubectl exec "${DB_POD}" -- sh -c 'cd /var/lib/mysql && tar -c binlog.[0-9]*' | tar -x -C "${binlogs}"
-    got=$(docker run --rm -v "${binlogs}:/var/lib/mysql:ro" -v "${REPO_ROOT}/db/mysql/repair:/repair:ro" --entrypoint sh docker.io/library/mariadb:lts \
-      -c 'cd /var/lib/mysql && mariadb-binlog -d fxa_profile -T avatars --base64-output=DECODE-ROWS -v binlog.[0-9]* 2> /dev/null | LC_ALL=C awk -f /repair/avatar-owners.awk')
+    [[ "$(kubectl exec "${DB_POD}" -- sh -c 'du -ch /var/lib/mysql/binlog.[0-9]* | tail -n 1')" == *total ]] || fail "du of the binary log in ${DB_POD}, as the docs check its size"
+    got=$(docker run --rm -v "${binlogs}:/binlogs:ro" -v "${REPO_ROOT}/db/mysql/repair:/repair:ro" --entrypoint sh docker.io/library/mariadb:lts /repair/avatar-owners.sh /binlogs 2>&1)
     rm -rf "${binlogs}"
     grep -qx "${avatar_id} ${alice_uid}" <<< "${got}" || fail "the binary log copied out of ${DB_POD}: no '${avatar_id} ${alice_uid}' in ${got}"
   fi
-  got="$(avatar_restore nobody@example.org "${avatar_id}")|$(avatar_restore "${alice}" 0123)"
-  [[ "${got}" == "nothing changed: no account with that email|nothing changed: the id is not 32 hex characters" ]] || fail "the restore, unknown email and short id: ${got}"
+  got="$(avatar_restore nobody@example.org "${avatar_id}")|$(avatar_restore "${alice}" 0123)|$(BASE=https://accounts.fxa.test avatar_restore "${alice}" "${avatar_id}")"
+  [[ "${got}" == "nothing changed: no account with that email|nothing changed: the id is not 32 hex characters|nothing changed: no avatar is stored under that @base, set it to FXA_PROFILE_URL" ]] \
+    || fail "the restore, unknown email, short id and wrong @base: ${got}"
+  local selected="selected ${avatar_url} for ${alice}, uid ${alice_uid}: now drop the profile cache of that uid"
   got="$(avatar_restore "${alice}" "${avatar_id}")|$(avatar_restore "${alice}" "${avatar_id}")"
-  [[ "${got}" == "selected ${avatar_id} for ${alice}: now drop the profile cache|selected ${avatar_id} for ${alice}: now drop the profile cache" ]] || fail "the restore for alice: ${got}"
+  [[ "${got}" == "${selected}|${selected}" ]] || fail "the restore for alice: ${got}"
   [[ -n "${other}" ]] || fail "no other account than alice's for the wrong-account case"
   got=$(avatar_restore "${other}" "${avatar_id}")
   [[ "${got}" == "nothing changed: that id is another account's picture" ]] || fail "the restore with another account's email: ${got}"
   [[ "$(echo "SELECT COUNT(*) FROM fxa_profile.avatars a JOIN fxa_profile.avatar_selected s ON s.avatarId = a.id AND s.userId = a.userId WHERE a.id = UNHEX('${avatar_id}') AND a.url = '${avatar_url}';" | avatar_sql)" == 1 ]] \
     || fail "alice's upload not back, selected, after the restore"
+  cached() { kubectl exec "${redis}" -- redis-cli --scan --pattern "fxa-profile:*profileCache*:${alice_uid}" | grep -c . || true; }
+  local cached_before
+  cached_before=$(cached)
   got=$(kubectl exec "${profile}" -c profile -- node -e "fetch('http://localhost:1111/v1/cache/${alice_uid}', {method: 'DELETE', headers: {authorization: 'Bearer ' + process.env.AUTH_SECRET_BEARER_TOKEN}}).then(r => console.log(r.status))")
-  [[ "${got}" == 200 ]] || fail "alice's profile cache drop: ${got}"
-  got=$(fxa_py ip-b TOKEN="${token}" <<'PY'
+  [[ "${got} ${cached_before} $(cached)" =~ ^200\ [1-9][0-9]*\ 0$ ]] || fail "alice's profile cache drop: ${got}, her entries in Redis before ${cached_before}, after $(cached)"
+  # what Firefox then reads: /v1/avatar, and with the fix /v1/profile too (without it, a
+  # profile load would delete the row again)
+  got=$(fxa_py ip-b TOKEN="${token}" FIX="${avatar_fix}" <<'PY'
 import os
 import requests
-print(requests.get(f"{os.environ['FXA_PROFILE_URL']}/v1/avatar", headers={"Authorization": f"Bearer {os.environ['TOKEN']}"}, timeout=30).json().get("avatar"))
+auth = {"Authorization": f"Bearer {os.environ['TOKEN']}"}
+got = [requests.get(f"{os.environ['FXA_PROFILE_URL']}/v1/avatar", headers=auth, timeout=30).json().get("avatar")]
+if os.environ["FIX"] == "1":
+    got.append(requests.get(f"{os.environ['FXA_PROFILE_URL']}/v1/profile", headers=auth, timeout=30).json().get("avatar"))
+print(" ".join(got))
 PY
 )
-  [[ "${got}" == "${avatar_url}" ]] || fail "alice's selected avatar after the restore: ${got}"
+  [[ "${got}" == "${avatar_url}$([[ "${avatar_fix}" == 1 ]] && echo " ${avatar_url}")" ]] || fail "alice's avatar after the restore and the cache drop: ${got}"
   local kept="her upload kept"
   [[ "${avatar_fix}" == 1 ]] || kept="her upload's row deleted$([[ "${backend}" != mysql || -n "${external}" ]] || echo ", the binary log copied out naming her account")"
-  check "issue #31: alice's profile load with FXA_AVATAR_FIX=${avatar_fix}: ${kept}; the chart's restore of docs/troubleshooting.md: nothing for an unknown email, a short id or another account, her upload selected again (twice the same), her cache dropped (200)"
+  check "issue #31: alice's profile load with FXA_AVATAR_FIX=${avatar_fix}: ${kept}; the chart's restore of docs/troubleshooting.md: nothing for an unknown email, a short id, a wrong @base or another account, her upload selected again (twice the same), her cache dropped (200, gone from Redis)$([[ "${avatar_fix}" == 1 ]] && echo ", /v1/profile her upload")"
   kubectl delete pod ip-a ip-b --wait=true > /dev/null
   check "avatars: the default one at https://profile.fxa.test/img/a/0… 200; alice's upload (profile:write) read back as the volume's bytes, the same after kubectl rollout restart ${profile} once Traefik routes to the new pod"
 

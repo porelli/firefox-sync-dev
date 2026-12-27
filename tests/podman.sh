@@ -1582,15 +1582,19 @@ if [ -z "${SKIP_FXA:-}" ]; then
   # docs/troubleshooting.md#other-setups: the Quadlets' forms of the profile picture restore
   # (issue #31; tests/e2e-fxa.sh and tests/helm-fxa.sh run it on a real upload): the SQL in
   # firefox-sync-fxa-db (nothing for an unknown email), the binary log read through
-  # --volumes-from (MySQL), the profile cache dropped in firefox-sync-fxa-profile
-  got=$({ echo "SET @email = 'nobody@example.org', @id = '$(printf '0%.0s' $(seq 32))', @base = 'https://profile.fxa.invalid';"; cat db/mysql/repair/avatar-restore.sql; } |
-    podman exec -i firefox-sync-fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot' 2>&1 | tail -n 1)
+  # --volumes-from :ro (MySQL: a row deleted here found in it, rootless podman reading the
+  # database's files), the profile cache dropped in firefox-sync-fxa-profile
+  q_sql() { podman exec -i firefox-sync-fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
+  got=$({ echo "SET @email = 'nobody@example.org', @id = '$(printf '0%.0s' $(seq 32))', @base = 'https://profile.fxa.invalid';"; cat db/mysql/repair/avatar-restore.sql; } | q_sql | tail -n 1)
   check "${got}" "nothing changed: no account with that email" "avatar-restore.sql through podman exec -i firefox-sync-fxa-db (quadlets, ${FXA_DB})"
+  q_id=$(printf 'ef%.0s' $(seq 16)) q_uid=$(printf '12%.0s' $(seq 15))00
+  echo "INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('${q_id}'), 'https://profile.fxa.invalid/img/a/${q_id}', UNHEX('${q_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa'; DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${q_id}');" | q_sql
+  got=$(podman run --rm --volumes-from firefox-sync-fxa-db:ro -v "$PWD/db/mysql/repair:/repair:ro" --entrypoint sh docker.io/library/mariadb:lts /repair/avatar-owners.sh 2>&1; echo "exit $?")
   if [ "${FXA_DB}" = mysql ]; then
-    # (no upload here: the list is empty, the log has to be there and readable)
-    got=$(podman run --rm --volumes-from firefox-sync-fxa-db -v "$PWD/db/mysql/repair:/repair:ro" --entrypoint sh docker.io/library/mariadb:lts \
-      -c 'cd /var/lib/mysql && ls binlog.[0-9]* > /dev/null && mariadb-binlog -d fxa_profile -T avatars --base64-output=DECODE-ROWS -v binlog.[0-9]* 2> /dev/null | LC_ALL=C awk -f /repair/avatar-owners.awk && echo read' 2>&1 | tail -n 1)
-    check "${got}" read "the binary log read with avatar-owners.awk through podman run --volumes-from firefox-sync-fxa-db (quadlets)"
+    check "$(grep -cx "${q_id} ${q_uid}" <<< "${got}") $(tail -n 1 <<< "${got}")" "1 exit 0" \
+      "avatar-owners.sh through podman run --volumes-from firefox-sync-fxa-db:ro: the row deleted here, its uid's last 0x00 byte included (quadlets)" || echo "${got}"
+  else
+    check "$(tail -n 1 <<< "${got}")" "exit 1" "avatar-owners.sh on MariaDB (no binary log): fails, saying why (quadlets)" || echo "${got}"
   fi
   check "$(podman exec firefox-sync-fxa-profile node -e "fetch('http://localhost:1111/v1/cache/$(printf '0%.0s' $(seq 32))', {method: 'DELETE', headers: {authorization: 'Bearer ' + process.env.AUTH_SECRET_BEARER_TOKEN}}).then(r => console.log(r.status))" 2>&1)" 200 \
     "the profile cache dropped through podman exec firefox-sync-fxa-profile (quadlets)"

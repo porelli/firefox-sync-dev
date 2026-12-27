@@ -145,7 +145,7 @@
 #     compose/fxa.yml (keep GOOGLE_AUTH_ENABLED and APPLE_AUTH_ENABLED). Remove the ports directory.
 
 # Not pinned yet: the pull request is not opened (porelli/fxa fix-profile-monogram-prefix,
-# 5be38f32e2, on mozilla/fxa main ee2e2b0327). Once it has a number: fill pr and base (the merge
+# 66633743bc, on mozilla/fxa main ee2e2b0327). Once it has a number: fill pr and base (the merge
 # base) and uncomment; set FXA_AVATAR_FIX_PR in tests/fxa_fix.sh to mozilla/fxa#<number>; replace
 # mozilla/fxa#<number> in CHANGELOG.md, docs/accounts.md#profile-pictures and
 # docs/troubleshooting.md; a CHANGELOG entry under Fixed if the Added one was released. It
@@ -155,7 +155,7 @@
 #   pr: <number>
 #   head_repo: porelli/fxa
 #   base: ee2e2b0327a3620e921d1c2aa73156c56f1a5180
-#   sha: 5be38f32e267e1c4a4eee22345831ec00fa77768
+#   sha: 66633743bc9b6cb051209696e59798b1f399d1ae
 #   component: fxa-mono
 #   why: >-
 #     fix(profile-server, settings): tell monograms apart by their full URL. The profile server

@@ -22,6 +22,9 @@ Usage: python3 -I tests/check_docs_coverage.py [--root DIR]
   lists the kinds a destination gets.
 - Setup checks: the name of every setupCheck{Name: ...} (and c.Name = "...") of admin/*.go,
   up to its " (", is in bold in docs/admin/monitoring.md#setup-checks (**Sync node**).
+- Placeholders: no "mozilla/fxa#<number>" (an upstream pull request not opened yet, as the
+  commented-out entries of upstream-patches.yml have it) in CHANGELOG.md or docs/: a branch
+  with one is not ready to merge until the pull request has its number.
 
 Prints one line per gap, file:line: what is not in which page, and exits 1 when there is
 any. Stdlib only.
@@ -38,6 +41,7 @@ links = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(links)
 
 SETTINGS = "docs/reference/settings.md"
+PLACEHOLDER = re.compile(r"[\w.-]+/[\w.-]+#<number>")
 VALUES = "charts/firefox-sync/values.yaml"
 MONITORING = "docs/admin/monitoring.md"
 ALERTS = "docs/admin/alerts.md"
@@ -292,7 +296,17 @@ class Coverage:
                     self.error(f"admin/{p.name}", text.count("\n", 0, m.start()) + 1,
                                f"setup check {name} is not in {MONITORING}#setup-checks")
 
+    def check_placeholders(self):
+        for p in [self.root / "CHANGELOG.md", *sorted((self.root / "docs").rglob("*.md"))]:
+            if not p.is_file():
+                continue
+            for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                if PLACEHOLDER.search(line):
+                    self.error(p.relative_to(self.root).as_posix(), n,
+                               "mozilla/fxa#<number>: the upstream pull request's number, once it is opened")
+
     def check_all(self):
+        self.check_placeholders()
         self.check_values()
         self.check_metrics()
         self.check_events()

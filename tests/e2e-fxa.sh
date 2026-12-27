@@ -1080,35 +1080,56 @@ if [ "${FXA_DB_CONTAINERS:-1}" != 0 ]; then
   echo "== the uploaded picture given back, as docs/troubleshooting.md#a-profile-picture-goes-back-to-the-letter-avatar does it"
   # the client as the docs run it, the SQL on stdin
   doc_sql() { dc exec -T fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
-  avatar_restore() { { echo "SET @email = '$1', @id = '$2', @base = '${FXA_PROFILE_URL}';"; cat "${CODE}/db/mysql/repair/avatar-restore.sql"; } | doc_sql; }
+  avatar_restore() { { echo "SET @email = '$1', @id = '$2', @base = '${3:-${FXA_PROFILE_URL}}';"; cat "${CODE}/db/mysql/repair/avatar-restore.sql"; } | doc_sql; }
   avatar_selected() { echo "SELECT LOWER(HEX(userId)), LOWER(HEX(avatarId)) FROM fxa_profile.avatar_selected ORDER BY 1;" | doc_sql | tr '\t\n' ': '; }
+  avatar_owners() { docker run --rm --volumes-from "$(dc ps -q fxa-db):ro" -v "${CODE}/db/mysql/repair:/repair:ro" --entrypoint sh mariadb:lts /repair/avatar-owners.sh "$@" 2>&1; }
   # test_uploaded_avatar_stays' upload, the newest file, and its account, the newest ffs-…@example.com
   avatar_id=$(dc exec -T fxa-profile ls -t /fxa/packages/fxa-profile-server/var/public | grep -m1 -E '^[0-9a-f]{32}$')
   avatar_owner=$(echo "SELECT normalizedEmail FROM fxa.accounts WHERE normalizedEmail LIKE 'ffs-%@example.com' ORDER BY createdAt DESC LIMIT 1;" | doc_sql)
   avatar_uid=$(echo "SELECT LOWER(HEX(uid)) FROM fxa.accounts WHERE normalizedEmail = '${avatar_owner}';" | doc_sql)
+  selected_line="selected ${FXA_PROFILE_URL}/img/a/${avatar_id} for ${avatar_owner}, uid ${avatar_uid}: now drop the profile cache of that uid"
   check "$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | doc_sql)" "${FXA_AVATAR_FIX}" \
     "the upload ${avatar_id} of ${avatar_owner}: its row $([ "${FXA_AVATAR_FIX}" = 1 ] && echo kept || echo "deleted (upstream's bug)")"
-  if [ "${FXA_DB}" = mysql ] && [ "${FXA_AVATAR_FIX}" = 0 ]; then
-    check "$(docker run --rm --volumes-from "$(dc ps -q fxa-db)" -v "${CODE}/db/mysql/repair:/repair:ro" --entrypoint sh mariadb:lts \
-      -c 'cd /var/lib/mysql && mariadb-binlog -d fxa_profile -T avatars --base64-output=DECODE-ROWS -v binlog.[0-9]* 2> /dev/null | LC_ALL=C awk -f /repair/avatar-owners.awk' | grep -c "^${avatar_id} ${avatar_uid}$")" 1 \
-      "MySQL's binary log names the deleted upload's account (db/mysql/repair/avatar-owners.awk)"
+  if [ "${FXA_DB}" = mysql ]; then
+    if [ "${FXA_AVATAR_FIX}" = 0 ]; then
+      check "$(avatar_owners | grep -c "^${avatar_id} ${avatar_uid}$")" 1 "avatar-owners.sh: MySQL's binary log names the deleted upload's account"
+    fi
+    # what it says when it finds nothing, or can't read the log (another basename: no files)
+    check "$(avatar_owners /var/lib/mysql nolog; echo "exit $?")" \
+      "avatar-owners: no binary log /var/lib/mysql/nolog.NNNNNN: binary logging is off (FXA_DB=mariadb, or --disable-log-bin), or the logs were purged. Open the files instead.
+exit 1" "avatar-owners.sh without binary log files: fails, saying why"
+  else
+    check "$(avatar_owners > /dev/null; echo "exit $?")" "exit 1" "avatar-owners.sh on MariaDB (no binary log): fails"
   fi
   before=$(avatar_selected)
-  check "$(avatar_restore nobody@example.org "${avatar_id}")|$(avatar_restore "${avatar_owner}" 0123)|$(avatar_selected)" \
-    "nothing changed: no account with that email|nothing changed: the id is not 32 hex characters|${before}" "the restore: an unknown email or a wrong id change nothing"
-  check "$(avatar_restore "${avatar_owner}" "${avatar_id}")|$(avatar_restore "${avatar_owner}" "${avatar_id}")" \
-    "selected ${avatar_id} for ${avatar_owner}: now drop the profile cache|selected ${avatar_id} for ${avatar_owner}: now drop the profile cache" "the restore selects the upload for its account, again the same"
+  check "$(avatar_restore nobody@example.org "${avatar_id}")|$(avatar_restore "${avatar_owner}" 0123)|$(avatar_restore "${avatar_owner}" "${avatar_id}" https://accounts.fxa.test)|$(avatar_restore "${avatar_owner}" "${avatar_id}" httpx://profile.fxa.test)|$(avatar_selected)" \
+    "nothing changed: no account with that email|nothing changed: the id is not 32 hex characters|nothing changed: no avatar is stored under that @base, set it to FXA_PROFILE_URL|nothing changed: no avatar is stored under that @base, set it to FXA_PROFILE_URL|${before}" \
+    "the restore: an unknown email, a short id, another service's URL or a URL that isn't one as @base change nothing"
+  check "$(avatar_restore " ${avatar_owner^^}" "${avatar_id}")|$(avatar_restore "${avatar_owner}" "${avatar_id}" "${FXA_PROFILE_URL}/")" "${selected_line}|${selected_line}" \
+    "the restore selects the upload for its account (the email in capitals, a space before it; @base with a slash), again the same"
   after=$(avatar_selected)
+  # one of the account's other emails (fxa.emails, a secondary one made here)
+  echo "INSERT INTO fxa.emails (normalizedEmail, email, uid, emailCode, isVerified, isPrimary, createdAt) VALUES ('other-${avatar_owner}', 'other-${avatar_owner}', UNHEX('${avatar_uid}'), UNHEX('$(printf '0%.0s' $(seq 32))'), 1, 0, 0);" | doc_sql
+  check "$(avatar_restore "other-${avatar_owner}" "${avatar_id}" | sed "s/ for other-/ for /")|$(avatar_selected)" "${selected_line}|${after}" "the restore with a secondary email of the account: the same account"
+  echo "DELETE FROM fxa.emails WHERE normalizedEmail = 'other-${avatar_owner}';" | doc_sql
   # a wrong id: another account's picture (its row made here, for a uid of no account)
   other_id=$(printf 'ab%.0s' $(seq 16)) other_uid=$(printf 'cd%.0s' $(seq 16))
   echo "INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('${other_id}'), '${FXA_PROFILE_URL}/img/a/${other_id}', UNHEX('${other_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa';" | doc_sql
   check "$(avatar_restore "${avatar_owner}" "${other_id}")|$(avatar_selected)|$(echo "SELECT LOWER(HEX(userId)) FROM fxa_profile.avatars WHERE id = UNHEX('${other_id}');" | doc_sql)" \
     "nothing changed: that id is another account's picture|${after}|${other_uid}" "the restore with another account's picture id changes nothing, that picture stays the other account's"
   echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${other_id}');" | doc_sql
-  check "$(echo "SELECT COUNT(*) FROM fxa_profile.avatars a JOIN fxa_profile.avatar_selected s ON s.avatarId = a.id AND s.userId = a.userId WHERE a.id = UNHEX('${avatar_id}') AND a.url = '${FXA_PROFILE_URL}/img/a/${avatar_id}';" | doc_sql)" 1 \
-    "its row back, with its URL, selected for its own account"
-  check "$(dc exec -T fxa-profile node -e "fetch('http://localhost:1111/v1/cache/${avatar_uid}', {method: 'DELETE', headers: {authorization: 'Bearer ' + process.env.AUTH_SECRET_BEARER_TOKEN}}).then(r => console.log(r.status))")" 200 \
-    "the account's profile cache dropped"
+  # a URL that round 1's script could write with a wrong @base, corrected by a run with the right one
+  echo "UPDATE fxa_profile.avatars SET url = 'https://accounts.fxa.test/img/a/${avatar_id}' WHERE id = UNHEX('${avatar_id}');" | doc_sql
+  check "$(avatar_restore "${avatar_owner}" "${avatar_id}")|$(echo "SELECT COUNT(*) FROM fxa_profile.avatars a JOIN fxa_profile.avatar_selected s ON s.avatarId = a.id AND s.userId = a.userId WHERE a.id = UNHEX('${avatar_id}') AND a.url = '${FXA_PROFILE_URL}/img/a/${avatar_id}';" | doc_sql)" \
+    "${selected_line}|1" "a wrong URL of the upload's row corrected; its row back, with its URL, selected for its own account"
+  # the cache drop: the account's profile in Redis (the flow test loaded it) gone
+  cached() { dc exec -T fxa-redis redis-cli --scan --pattern "fxa-profile:*profileCache*:${avatar_uid}" | grep -c .; }
+  cached_before=$(cached)
+  check "$(dc exec -T fxa-profile node -e "fetch('http://localhost:1111/v1/cache/${avatar_uid}', {method: 'DELETE', headers: {authorization: 'Bearer ' + process.env.AUTH_SECRET_BEARER_TOKEN}}).then(r => console.log(r.status))") $([ "${cached_before}" -gt 0 ] && echo cached) $(cached)" "200 cached 0" \
+    "the account's profile cache dropped (200), its profileCache entry in Redis gone"
+  # the undo of the docs
+  echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${avatar_uid}');" | doc_sql
+  check "$(echo "SELECT COUNT(*) FROM fxa_profile.avatar_selected WHERE avatarId = UNHEX('${avatar_id}');" | doc_sql)" 0 "the undo: the row deleted, its selection with it"
 fi
 fi
 
