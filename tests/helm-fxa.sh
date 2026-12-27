@@ -1527,8 +1527,13 @@ fxa_e2e_main() {
   # what Firefox does, over HTTPS through the Ingresses (Traefik, the test CA) as through
   # compose's Caddy: test_fxa_flow.py (the configuration, the pages served here, sign-up with
   # the code from the mail catcher, the keys, Sync, a second device, wrong passwords, Sync
-  # again after the admin UI's reset)
-  fxa_job flow "${SYNC_IMAGE}" /tests/test_fxa_flow.py || fail "test_fxa_flow.py failed"
+  # again after the admin UI's reset; an uploaded profile picture kept or not: fxa_avatar_fix)
+  # shellcheck source=tests/fxa_fix.sh
+  source "${REPO_ROOT}/tests/fxa_fix.sh"
+  local avatar_fix
+  avatar_fix=$(fxa_avatar_fix "${fxa_image}")
+  echo "== ${fxa_image}: FXA_AVATAR_FIX=${avatar_fix} (tests/fxa_fix.sh)"
+  fxa_job flow "${SYNC_IMAGE}" /tests/test_fxa_flow.py FXA_AVATAR_FIX="${avatar_fix}" || fail "test_fxa_flow.py failed"
   got=$(kubectl logs job/fxa-test-flow | tail -1)
   [[ "${got}" =~ ^[0-9]+\ passed(,\ [0-9]+\ warnings?)?\ in ]] || fail "test_fxa_flow.py: not every test passed: ${got}"
   check "test_fxa_flow.py through the Ingresses over HTTPS: ${got}"

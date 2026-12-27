@@ -277,6 +277,14 @@ To be sure it stays so:
 - The admin UI's setup check **Telemetry of the accounts pages** reads the settings the accounts pages run with, every hour, and warns when Glean, Sentry or Nimbus is on, or the Glean endpoint is not the accounts pages themselves (empty is Mozilla's), naming where the data would go ([Setup checks](admin/monitoring.md#setup-checks)).
 - The real-Firefox tests ([Testing](development/testing.md)) record every request the accounts pages and the admin UI make, and fail on any to a host outside the stack.
 
+## Profile pictures
+
+A picture uploaded on the account settings page is saved in the `fxa-profile-images` volume (the Helm chart: the `<release>-firefox-sync-fxa-profile-images` PVC) and served from `FXA_PROFILE_URL/img/a/<id>`. The files are named by a random id, not by the account. An account without a picture gets a letter avatar, the first letter of its display name or email, from `FXA_PROFILE_URL/v1/avatar/<letter>`.
+
+Up to v1.350.0, upstream's profile server takes any avatar whose address starts with its public address, `FXA_PROFILE_URL`, for a letter avatar. Self-hosted, the uploaded pictures are served from that host too. So the next time the profile loads, a few seconds after the upload, the picture goes back to the letter avatar and the profile server deletes the picture's row from the database. The file stays in the volume. This affects every release of firefox-sync, with Mozilla's accounts images as well as ours, and compose, the Quadlets and the chart alike. Mozilla's own servers serve the pictures from another host, so they don't hit it.
+
+The fix is upstream's (mozilla/fxa `fix-profile-monogram-prefix`, [Upstream patches](reference/images.md#upstream-patches)). Our accounts images get it once it is pinned in `upstream-patches.yml`, and their label `org.firefox-sync.upstream-patches` then lists it. Nothing changes in `.env`. Until then, an upload is lost again the same way. Once your image has the fix, upload the picture again. To give an account back the picture it had, see [Troubleshooting](troubleshooting.md#a-profile-picture-goes-back-to-the-letter-avatar).
+
 ## What works
 
 - Tested on every release: sign-up, email confirmation, sign-in, OAuth for Sync, syncing, and a second device. A real Firefox signs up on one profile through the accounts pages, and a second profile signs in and receives its bookmark.

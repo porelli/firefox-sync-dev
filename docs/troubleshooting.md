@@ -33,6 +33,7 @@ Symptoms and their fixes, by area. Each entry starts with what you see: an error
 - **`fxa-migrations` stops at once with `Access denied for user` and `not retried`.** The accounts database refused `FXA_MYSQL_USER`: a wrong `FXA_MYSQL_PASSWORD`, or missing grants. Unlike a server that does not answer yet, which is retried for 5 minutes, this stops at the first try. Fix the password or the grants ([Your own server](databases.md#your-own-server)), then start again. With the Helm chart the auth pod stays in its init containers until then. With Mozilla's own images (v1.350.0 on, without [mozilla/fxa#21731](https://github.com/mozilla/fxa/pull/21731) until a release has it), `fxa-migrations` exits without that error instead and is retried like a server not up yet, for 5 minutes: check the password and the grants when the migrations never finish.
 - **`docker compose up -d` stops with an error after an upgrade.** `fxa-migrations` failed: `docker compose logs fxa-migrations` says why. To go back to the older release, restore the backup: see [Self-hosted accounts](upgrading.md#self-hosted-accounts).
 - **`fxa-auth` stops at once with `Config 'mfa.jwt.secretKey' must be set in production`** (or `must be at least 32 bytes`), and stays `unhealthy`. The accounts image is v1.349.0 or later, the checkout older: since v1.349.0 the auth server needs its own key for the tokens that guard the password, email and 2-step changes. Update the checkout (`git pull`), then `docker compose up -d` (Quadlets: `./prepare_environment.sh --render-units`, then restart the units it names; Helm: a chart from then on). It derives the key from `FXA_OAUTH_SECRET`, nothing to add to `.env`: see [Self-hosted accounts](upgrading.md#self-hosted-accounts).
+- **An uploaded profile picture shows for a few seconds, then goes back to the letter avatar.** Upstream's profile server takes the uploaded pictures for letter avatars and deletes them from the database, up to v1.350.0: see [A profile picture goes back to the letter avatar](#a-profile-picture-goes-back-to-the-letter-avatar).
 - **The accounts services stay `(health: starting)`.** They can take a few minutes after a start or an upgrade.
 - **A new release runs on the old schema with Quadlets.** `podman auto-update` replaced the accounts services without running the migrations: see [Quadlets](upgrading.md#quadlets).
 - **Firefox refuses to sign in to your accounts server.** The release is too old for that Firefox (for example Firefox 154 needs a recent one, because it switched to Bearer tokens). Upgrade: see [Self-hosted accounts](upgrading.md#self-hosted-accounts).
@@ -64,6 +65,46 @@ Until then, set `SCOPED_KEYS_VALIDATION` on `fxa-content`, JSON on one line, wit
 ```
 
 With compose, in a compose file of your own added at the end of `COMPOSE_FILE` in `.env` ([The compose files](install/compose.md#the-compose-files)), under `services: fxa-content: environment:`, in single quotes; with the Quadlets, an `Environment='SCOPED_KEYS_VALIDATION=...'` line in a drop-in of `firefox-sync-fxa-content.container`; with the Helm chart, `kubectl set env` on the `fxa-content` Deployment (the next `helm upgrade` takes it away). After the upgrade, remove the variable: as long as it is set, it replaces the list of the release (the content server's log says `SCOPED_KEYS_VALIDATION is set`). Delete the line rather than leaving it empty: `fxa-content` does not start with an empty one.
+
+### A profile picture goes back to the letter avatar
+
+The profile server takes every avatar under `FXA_PROFILE_URL` for a letter avatar, the uploaded pictures of `FXA_PROFILE_URL/img/` too ([Profile pictures](accounts.md#profile-pictures)). On the next profile load it selects a letter avatar instead and deletes the picture's row from the `fxa_profile` database. The picture's files stay in the `fxa-profile-images` volume.
+
+Our accounts images fix it once they carry the upstream fix: check the label.
+
+```bash
+docker image inspect -f '{{index .Config.Labels "org.firefox-sync.upstream-patches"}}' ghcr.io/porelli/firefox-sync:fxa-mono-latest
+```
+
+On an image with the fix, the simplest way back is to upload the picture again. To give an account back the picture it had instead, without a new upload, put its row back by hand. Don't do this on an image without the fix: the next profile load deletes the row again.
+
+1. Find the account's uid, and the pictures that no row points to. The files are named by the picture's id, plus `_small` and `_large` copies. Open `https://profile.example.com/img/a/<id>` to see whose picture each one is: the files don't say which account they belong to.
+
+    ```bash
+    docker compose exec fxa-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e "SELECT LOWER(HEX(uid)) FROM fxa.accounts WHERE normalizedEmail = LOWER(\"user@example.com\")"'
+    docker compose exec fxa-profile ls var/public
+    docker compose exec fxa-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e "SELECT LOWER(HEX(id)) FROM fxa_profile.avatars"'
+    ```
+
+1. Put the row back and select it, with your `FXA_PROFILE_URL`, the uid as `<uid>` and the picture's id as `<id>` (32 hex characters each):
+
+    ```sql
+    INSERT INTO fxa_profile.avatars (id, url, userId, providerId)
+      SELECT UNHEX('<id>'), 'https://profile.example.com/img/a/<id>', UNHEX('<uid>'), id
+      FROM fxa_profile.avatar_providers WHERE name = 'fxa';
+    INSERT INTO fxa_profile.avatar_selected (userId, avatarId) VALUES (UNHEX('<uid>'), UNHEX('<id>'))
+      ON DUPLICATE KEY UPDATE avatarId = VALUES(avatarId);
+    ```
+
+    (`docker compose exec fxa-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot'`, MariaDB: `mariadb`. Quadlets: `podman exec -it firefox-sync-fxa-db ...`; the chart: `kubectl exec` into the accounts database's pod. Your own server: your client, as `FXA_MYSQL_USER`.)
+
+1. The profile server keeps each profile in Redis for up to an hour. The picture shows again once that runs out, or right away when you drop that account's copy:
+
+    ```bash
+    docker compose exec fxa-profile node -e "fetch('http://localhost:1111/v1/cache/<uid>', {method: 'DELETE', headers: {authorization: 'Bearer ' + process.env.AUTH_SECRET_BEARER_TOKEN}}).then(r => console.log(r.status))"
+    ```
+
+The stack doesn't do this by itself: nothing in the database or the volume says which account a picture without its row belonged to.
 
 ## Backups
 

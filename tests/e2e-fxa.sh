@@ -17,6 +17,8 @@
 #   ONLY             with RERUN: flow,admin,browser (default: all three)
 #   PYTEST_ARGS      with RERUN: passed to pytest, e.g. "-k sign_out"
 #   SKIP_BROWSER     set to 1 to skip the real Firefox test
+#   FXA_AVATAR_FIX   1 or 0: whether the accounts image keeps an uploaded profile picture
+#                    (test_fxa_flow.py; default: tests/fxa_fix.sh decides, fxa_avatar_fix)
 #   FXA_ACCOUNT_EVENTS true (default here, off for users) records the security history of the
 #                    accounts: every test then also runs with it on, test_fxa_admin.py checks it
 #   SKIP_PULL        set to 1 to use the local images (e.g. an init image built from this tree)
@@ -1060,11 +1062,15 @@ echo "== sign-up, OAuth and sync through self-hosted FxA"
 # to FXA_OAUTH_SERVER_URL's /verify, the stack's fxa-auth, which refuses it (400)
 refused_verify() { dc logs --no-log-prefix fxa-auth 2>&1 | grep -c '"event":"route./verify.400'; }
 verify_before=$(refused_verify)
+# whether the accounts image, pulled by now, keeps an uploaded profile picture (test_uploaded_avatar_stays)
+FXA_AVATAR_FIX=$(fxa_avatar_fix "${fxa_tested}")
+export FXA_AVATAR_FIX
+echo "accounts image ${fxa_tested}: FXA_AVATAR_FIX=${FXA_AVATAR_FIX} (tests/fxa_fix.sh)"
 dc run --rm -T --no-deps --user root \
   -v "${TESTS}:/tests:ro" -v "${PROJECT}_caddy-ca:/caddy-ca:ro" \
   -e REQUESTS_CA_BUNDLE=/caddy-ca/root.crt \
   -e FXA_CONTENT_URL -e FXA_AUTH_URL -e FXA_PROFILE_URL -e FXA_PAIRING_URL -e SYNC_PUBLIC_URL -e MAILPIT_URL=http://mailpit:8025 \
-  -e ADMIN_URL=https://admin.fxa.test -e ADMIN_PASSWORD "${ACCESS_RUN[@]}" \
+  -e FXA_AVATAR_FIX -e ADMIN_URL=https://admin.fxa.test -e ADMIN_PASSWORD "${ACCESS_RUN[@]}" \
   -e PYTHONPATH=/app:/app/tools -e PYTHONDONTWRITEBYTECODE=1 \
   --entrypoint /bin/sh syncstorage \
   -c "cd /app && $(pytest_sh "/tests/test_fxa_flow.py ${PYTEST_ARGS}")" < /dev/null
