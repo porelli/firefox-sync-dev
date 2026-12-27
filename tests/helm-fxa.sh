@@ -1684,12 +1684,14 @@ PY
     || fail "alice's profile with FXA_AVATAR_FIX=${avatar_fix}: ${got}"
   avatar_sql() { kubectl exec -i "${DB_POD}" -- sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
   # avatar_restore <uid> <email> <id>: as the docs' step 3, avatar-restore.sh into the client (an
-  # empty uid or email: not given); its refusals in the output too
+  # empty uid or email: not given; the email on stdin, --email -, as the docs paste it); its
+  # refusals in the output too
   avatar_restore() {
     local rargs=(--id "$3" --base "${BASE:-https://profile.fxa.test}")
     [[ -z "$1" ]] || rargs+=(--uid "$1")
-    [[ -z "$2" ]] || rargs+=(--email "$2")
-    { sh "${REPO_ROOT}/db/mysql/repair/avatar-restore.sh" "${rargs[@]}" | avatar_sql; } 2>&1
+    [[ -z "$2" ]] || rargs+=(--email -)
+    # (a refusal or an SQL error is output to compare, not an exit of set -e)
+    { printf '%s\n' "$2" | sh "${REPO_ROOT}/db/mysql/repair/avatar-restore.sh" "${rargs[@]}" | avatar_sql; } 2>&1 || true
   }
   local alice_uid other other_uid
   alice_uid=$(echo "SELECT LOWER(HEX(uid)) FROM fxa.accounts WHERE normalizedEmail = '${alice}';" | avatar_sql)

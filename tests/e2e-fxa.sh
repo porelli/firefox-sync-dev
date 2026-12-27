@@ -1081,13 +1081,14 @@ if [ "${FXA_DB_CONTAINERS:-1}" != 0 ]; then
   # the client as the docs run it, the SQL on stdin
   doc_sql() { dc exec -T fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
   # avatar_restore <uid> <email> <id> [base]: as the docs' step 3, avatar-restore.sh into the
-  # client (an empty uid or email: not given); its refusals in the output too. NBE=1: the
-  # session's sql_mode with NO_BACKSLASH_ESCAPES
+  # client (an empty uid or email: not given; the email on its stdin, --email -, as the docs
+  # paste it); its refusals in the output too. NBE=1: the session's sql_mode with
+  # NO_BACKSLASH_ESCAPES
   avatar_restore() {
     local args=(--id "$3" --base "${4:-${FXA_PROFILE_URL}}")
     [ -z "$1" ] || args+=(--uid "$1")
-    [ -z "$2" ] || args+=(--email "$2")
-    { sh "${CODE}/db/mysql/repair/avatar-restore.sh" "${args[@]}" |
+    [ -z "$2" ] || args+=(--email -)
+    { printf '%s\n' "$2" | sh "${CODE}/db/mysql/repair/avatar-restore.sh" "${args[@]}" |
       { [ -z "${NBE:-}" ] || echo "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES');"; cat; } | doc_sql; } 2>&1
   }
   avatar_selected() { echo "SELECT LOWER(HEX(userId)), LOWER(HEX(avatarId)) FROM fxa_profile.avatar_selected ORDER BY 1;" | doc_sql | tr '\t\n' ': '; }
@@ -1116,6 +1117,14 @@ exit 1" "avatar-owners.sh without binary log files: fails, saying why"
   check "$(avatar_restore "" nobody@example.org "${avatar_id}")|$(avatar_restore "" "unverified-${avatar_owner}" "${avatar_id}")|$(avatar_restore "$(printf '0%.0s' $(seq 31))1" "" "${avatar_id}")|$(avatar_restore "" "" "${avatar_id}")|$(avatar_restore "${avatar_uid}" "" 0123)|$(avatar_restore "${avatar_uid}" "" "${avatar_id}" https://accounts.fxa.test)|$(avatar_restore "${avatar_uid}" "" "${avatar_id}" httpx://profile.fxa.test)|$(avatar_selected)" \
     "nothing changed: no account with that email (verified)|nothing changed: no account with that email (verified)|nothing changed: no account with that uid|avatar-restore: --uid or --email: the account's uid (avatar-owners.sh), or one of its verified emails|avatar-restore: --id: 32 hex characters, the name of the picture's file, not 0123|nothing changed: no avatar is stored under that @base, set it to FXA_PROFILE_URL|avatar-restore: --base: your FXA_PROFILE_URL, e.g. https://profile.example.com, not httpx://profile.fxa.test|${before}" \
     "the restore: an unknown email, an unverified one, an unknown uid, neither, a short id, another service's URL or a URL that isn't one as @base change nothing"
+  # a value of several lines (grep -x checked each line alone once): refused whole, nothing
+  # for the client; and --uid-of, as the pre-v1.344.0 note runs it: the owner's uid for one
+  # of its verified emails (in capitals, a space before it), nothing for the unverified one
+  sql_line=$'\n'"'; SELECT 0x494E4A4543544544 AS injected; -- "
+  uid_of() { printf '%s\n' "$1" | sh "${CODE}/db/mysql/repair/avatar-restore.sh" --uid-of - | doc_sql; }
+  check "$(avatar_restore "${avatar_uid}${sql_line}" "" "${avatar_id}")|$(avatar_restore "${avatar_uid}" "" "${avatar_id}${sql_line}")|$(avatar_restore "${avatar_uid}" "" "${avatar_id}" "${FXA_PROFILE_URL}"$'\nx')|$(uid_of " ${avatar_owner^^}")|$(uid_of "unverified-${avatar_owner}")|$(avatar_selected)" \
+    "avatar-restore: --uid: 32 hex characters, not ${avatar_uid}${sql_line}|avatar-restore: --id: 32 hex characters, the name of the picture's file, not ${avatar_id}${sql_line}|avatar-restore: --base: your FXA_PROFILE_URL, e.g. https://profile.example.com, not ${FXA_PROFILE_URL}"$'\nx'"|${avatar_uid}||${before}" \
+    "the restore with a uid, an id or a base of several lines: refused; --uid-of: the owner's uid for a verified email, nothing for an unverified one"
   echo "DELETE FROM fxa.emails WHERE normalizedEmail = 'unverified-${avatar_owner}';" | doc_sql
   if [ "${FXA_AVATAR_FIX}" = 1 ]; then first="nothing changed: ${url} is already selected for the account, uid ${avatar_uid}"; else first="put back and selected ${url} for the account, uid ${avatar_uid}${tail}"; fi
   check "$(avatar_restore "${avatar_uid}" "" "${avatar_id}")|$(avatar_restore "" " ${avatar_owner^^}" "${avatar_id}" "${FXA_PROFILE_URL^^}/")|$(avatar_restore "${avatar_uid^^}" "${avatar_owner}" "${avatar_id}")" \

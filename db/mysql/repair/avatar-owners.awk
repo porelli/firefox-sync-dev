@@ -37,13 +37,20 @@ function done_row() {
 }
 # a statement (a Query event, the first line of its SQL after its SET and use lines; not the
 # lines of a procedure's body that a CREATE PROCEDURE has) that writes the table
-/^#[0-9].*\tQuery\t/ { done_row(); query = 1; next }
+/^#[0-9].*\tQuery\t/ { done_row(); query = 1; stmt = 0; next }
 !/^###/ {
   done_row()
+  low = tolower($0)
   if (query && !/^(SET |use |\/\*!|#)/) {
-    low = tolower($0)
-    if (low ~ /^(delete|insert|update|replace)[ \t]/ && low ~ /avatars/) print "statement" > bad
+    # its verb alone on the line too (a statement over several lines): the table may come later
+    if (low ~ /^(delete|insert|update|replace)([ \t]|$)/) stmt = 1
     query = 0
+  }
+  # up to the end of the statement (mariadb-binlog's /*!*/;, or the next event's # at)
+  if (/^# at /) stmt = 0
+  if (stmt) {
+    if (low ~ /avatars/) { print "statement" > bad; stmt = 0 }
+    if (low ~ /\/\*!\*\/;[ \t]*$/) stmt = 0
   }
   next
 }

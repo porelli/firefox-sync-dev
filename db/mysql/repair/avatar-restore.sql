@@ -31,7 +31,10 @@ SET @id = LOWER(TRIM(@id));
 SET @base = TRIM(TRAILING '/' FROM TRIM(@base));
 -- fxa.emails: every address of every account, each of one account only (UNIQUE); verified
 -- only: anyone can add an address that isn't theirs as an unverified secondary email
-SET @by_email = (SELECT uid FROM fxa.emails WHERE normalizedEmail = @email AND isVerified = 1);
+-- (in utf8mb4_bin: exact, as FxA writes it lowercased; and no ERROR 1267 when the column has
+-- another utf8mb4 collation than the server's default for the variable. CONVERT first: a NULL
+-- @email, a restore by uid, is a binary string, which takes no utf8mb4 collation)
+SET @by_email = (SELECT uid FROM fxa.emails WHERE normalizedEmail = CONVERT(@email USING utf8mb4) COLLATE utf8mb4_bin AND isVerified = 1);
 SET @by_uid = (SELECT uid FROM fxa.accounts WHERE @uid REGEXP '^[0-9a-f]{32}$' AND uid = UNHEX(@uid));
 SET @acct = CASE
   WHEN @uid IS NOT NULL AND @email IS NOT NULL THEN IF(@by_uid = @by_email, @by_uid, NULL)

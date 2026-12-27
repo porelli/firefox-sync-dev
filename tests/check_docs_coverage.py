@@ -43,7 +43,7 @@ _spec.loader.exec_module(links)
 
 SETTINGS = "docs/reference/settings.md"
 # an upstream pull request without its number: mozilla/fxa#<number>, #NNNN, #TBD... (a repository
-# of mozilla's or mozilla-services', not a path's anchor: docs/a.md#b)
+# of mozilla's or mozilla-services', not a path's anchor: a page.md#anchor)
 PLACEHOLDER = re.compile(r"(?<![\w/.-])(?:mozilla|mozilla-services)/[\w.-]+#(?!\d)[^\s)\],;`]*")
 VALUES = "charts/firefox-sync/values.yaml"
 MONITORING = "docs/admin/monitoring.md"

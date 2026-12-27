@@ -5,9 +5,12 @@
 # client (as root), on MySQL or MariaDB:
 #   avatar-restore.sh (--uid UID | --email EMAIL | both) --id ID --base FXA_PROFILE_URL | <client>
 #   avatar-restore.sh --uid-of EMAIL | <client>   the uid of a verified email, nothing changed
+# EMAIL "-": read from stdin, one line (its newline, and a CR before it, dropped). That is the
+# form for an address from someone's message: pasted at the prompt, it never goes through the
+# shell, where a ' in it would end a quoted argument and a $( or ` after it would run.
 # UID and ID are checked here (32 hex characters), BASE too (http:// or https://, one line). All four
 # reach the SQL as hex (X'…'), so no character of theirs, a quote or a backslash, can end the
-# string, whatever the server's sql_mode: an address from a user's message is safe to paste.
+# string, whatever the server's sql_mode.
 # On a mistake it prints the reason, nothing on stdout, and exits 2.
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "avatar-restore: $*" >&2; exit 2; }
@@ -16,6 +19,13 @@ usage() { die "usage: avatar-restore.sh (--uid UID | --email EMAIL) --id ID --ba
 hex32() { case $1 in *[!0-9A-Fa-f]*) return 1 ;; esac; [ "${#1}" -eq 32 ]; }
 nl='
 '
+# stdin_value: one line from stdin, a prompt on stderr when that is a terminal
+stdin_value() {
+  [ -t 0 ] && printf 'avatar-restore: the email, then Enter: ' >&2
+  IFS= read -r v || [ -n "${v}" ] || die "no email on stdin"
+  v=${v%"$(printf '\r')"}
+  printf '%s' "${v}"
+}
 # CONVERT(X'<the bytes>' USING utf8mb4): a string of any bytes, without quoting
 sqlstr() { printf "CONVERT(X'%s' USING utf8mb4)" "$(printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n')"; }
 
@@ -32,10 +42,12 @@ while [ "$#" -gt 0 ]; do
   esac
   shift 2
 done
+[ "${email}" != - ] || email=$(stdin_value) || exit 2
+[ "${uid_of}" != - ] || uid_of=$(stdin_value) || exit 2
 
 if [ "${mode}" = uid-of ]; then
   [ -n "${uid_of}" ] && [ -z "${uid}${email}${id}${base}" ] || usage
-  echo "SELECT LOWER(HEX(uid)) AS uid FROM fxa.emails WHERE normalizedEmail = LOWER(TRIM($(sqlstr "${uid_of}"))) AND isVerified = 1;"
+  echo "SELECT LOWER(HEX(uid)) AS uid FROM fxa.emails WHERE normalizedEmail = LOWER(TRIM($(sqlstr "${uid_of}"))) COLLATE utf8mb4_bin AND isVerified = 1;"
   exit 0
 fi
 
