@@ -33,7 +33,7 @@ Symptoms and their fixes, by area. Each entry starts with what you see: an error
 - **`fxa-migrations` stops at once with `Access denied for user` and `not retried`.** The accounts database refused `FXA_MYSQL_USER`: a wrong `FXA_MYSQL_PASSWORD`, or missing grants. Unlike a server that does not answer yet, which is retried for 5 minutes, this stops at the first try. Fix the password or the grants ([Your own server](databases.md#your-own-server)), then start again. With the Helm chart the auth pod stays in its init containers until then. With Mozilla's own images (v1.350.0 on, without [mozilla/fxa#21731](https://github.com/mozilla/fxa/pull/21731) until a release has it), `fxa-migrations` exits without that error instead and is retried like a server not up yet, for 5 minutes: check the password and the grants when the migrations never finish.
 - **`docker compose up -d` stops with an error after an upgrade.** `fxa-migrations` failed: `docker compose logs fxa-migrations` says why. To go back to the older release, restore the backup: see [Self-hosted accounts](upgrading.md#self-hosted-accounts).
 - **`fxa-auth` stops at once with `Config 'mfa.jwt.secretKey' must be set in production`** (or `must be at least 32 bytes`), and stays `unhealthy`. The accounts image is v1.349.0 or later, the checkout older: since v1.349.0 the auth server needs its own key for the tokens that guard the password, email and 2-step changes. Update the checkout (`git pull`), then `docker compose up -d` (Quadlets: `./prepare_environment.sh --render-units`, then restart the units it names; Helm: a chart from then on). It derives the key from `FXA_OAUTH_SECRET`, nothing to add to `.env`: see [Self-hosted accounts](upgrading.md#self-hosted-accounts).
-- **An uploaded profile picture shows for a few seconds, then goes back to the letter avatar.** Upstream's profile server takes the uploaded pictures for letter avatars and deletes their rows from the database, in every accounts release so far: see [A profile picture goes back to the letter avatar](#a-profile-picture-goes-back-to-the-letter-avatar).
+- **An uploaded profile picture shows for a few seconds, then goes back to the letter avatar.** An accounts image without the upstream fix takes the uploaded pictures for letter avatars and deletes their rows from the database: see [A profile picture goes back to the letter avatar](#a-profile-picture-goes-back-to-the-letter-avatar).
 - **The accounts services stay `(health: starting)`.** They can take a few minutes after a start or an upgrade.
 - **A new release runs on the old schema with Quadlets.** `podman auto-update` replaced the accounts services without running the migrations: see [Quadlets](upgrading.md#quadlets).
 - **Firefox refuses to sign in to your accounts server.** The release is too old for that Firefox (for example Firefox 154 needs a recent one, because it switched to Bearer tokens). Upgrade: see [Self-hosted accounts](upgrading.md#self-hosted-accounts).
@@ -68,7 +68,7 @@ With compose, in a compose file of your own added at the end of `COMPOSE_FILE` i
 
 ### A profile picture goes back to the letter avatar
 
-Every accounts release so far, v1.350.0 included, takes every avatar under `FXA_PROFILE_URL` for a letter avatar, and so the uploaded pictures of `FXA_PROFILE_URL/img/` too ([Profile pictures](accounts.md#profile-pictures)). On the next profile load the profile server selects a letter avatar instead and deletes the picture's row from the `fxa_profile` database. The picture's files stay in the profile images volume.
+Accounts images without the fix (Mozilla's releases up to v1.350.0 at least, and ours before it) take every avatar under `FXA_PROFILE_URL` for a letter avatar, and so the uploaded pictures of `FXA_PROFILE_URL/img/` too ([Profile pictures](accounts.md#profile-pictures)). On the next profile load the profile server selects a letter avatar instead and deletes the picture's row from the `fxa_profile` database. The picture's files stay in the profile images volume.
 
 The fix is in our accounts images that carry mozilla/fxa#<number>, the upstream fix that [upstream-patches.yml](reference/images.md#upstream-patches) applies. Our images list it in their label, as `mozilla/fxa#<number>@…`. This reads the label of the image the profile server runs:
 
@@ -80,18 +80,18 @@ Mozilla's own images have no label: they have the fix from the release that [con
 
 On an image with the fix, the simplest way back is to upload the picture again. To give an account back the picture it had instead, put its row back as below. Don't do it on an image without the fix: the next profile load deletes the row again.
 
-The commands below are for compose, run in the checkout. For the Quadlets and the chart, see [Other setups](#other-setups) under them. With an accounts image before v1.344.0, the row was kept but no longer selected. Step 1's list of deleted uploads is then empty: the account's uploads are its rows, `SELECT LOWER(HEX(id)) FROM fxa_profile.avatars WHERE url LIKE '%/img/a/%' AND userId = (SELECT uid FROM fxa.emails WHERE normalizedEmail = 'user@example.com')`, the same way, and step 2 selects one again.
+The commands below are for compose, run in the checkout. For the Quadlets and the chart, see [Other setups](#other-setups) under them. With an accounts image before v1.344.0, the row was kept but no longer selected. Step 1's list of deleted uploads is then empty: the account's uploads are its rows, `SELECT LOWER(HEX(id)) FROM fxa_profile.avatars WHERE url LIKE '%/img/a/%' AND userId = UNHEX('<uid>')`, the same way, and step 3 selects one again.
 
 1. Find the deleted pictures and whose they were. The files of a picture are named by its id: `<id>`, plus `<id>_small` and `<id>_large`.
 
-    On MySQL (`FXA_DB=mysql`, the default), the database's binary log keeps every deleted row for 30 days, the uid of its account included. [db/mysql/repair/avatar-owners.sh](/db/mysql/repair/avatar-owners.sh) lists each deleted upload as `<id> <uid>`, oldest first. It runs in MariaDB's image, because the MySQL image has no `mysqlbinlog`, with the database's files mounted read-only:
+    On MySQL (`FXA_DB=mysql`, the default), the database's binary log keeps every deleted row for 30 days, the uid of its account included. [db/mysql/repair/avatar-owners.sh](/db/mysql/repair/avatar-owners.sh) lists each deleted upload as `<id> <uid>`, oldest first. It runs in MariaDB's image, because the MySQL image has no `mysqlbinlog`, with the database's files mounted read-only. It decodes the log as it reads it, without writing a copy anywhere:
 
     ```bash
     docker run --rm --volumes-from "$(docker compose ps -q fxa-db):ro" -v "$PWD/db/mysql/repair:/repair:ro" --entrypoint sh mariadb:lts /repair/avatar-owners.sh
     docker compose exec fxa-profile ls /fxa/packages/fxa-profile-server/var/public
     ```
 
-    Keep the lines whose `<id>` file is still there. An upload that its owner removed has no files left. An account the bug hit several times has a line for each picture: the last one is the newest. Then find each account's email, its primary one:
+    Keep the lines whose `<id>` file is still there. An upload that its owner removed has no files left. An account the bug hit several times has a line for each picture: the last one is the newest. Step 3 takes the uid as it is; to tell the user, find the account's primary email:
 
     ```bash
     echo "SELECT normalizedEmail FROM fxa.emails WHERE uid = UNHEX('<uid>') AND isPrimary = 1;" |
@@ -100,20 +100,20 @@ The commands below are for compose, run in the checkout. For the Quadlets and th
 
     No email means the account was deleted since: skip that picture. A `?` instead of the uid means that line couldn't be read with certainty: treat it as below.
 
-    The script fails, and says why, when it can't read the log: no binary log files (binary logging off, or the logs purged), or a log `mariadb-binlog` can't read (with `binlog_transaction_compression` on, for one). When it reads the log but finds no deleted upload, it says so: none was deleted in the 30 days the log keeps. In each of these cases, and on MariaDB (its binary log is off), go on as follows.
+    It needs a log of whole rows: `binlog_format=ROW` and `binlog_row_image=FULL`, the defaults of MySQL 8 and 9 and of the stack's `fxa-db` (`SELECT @@binlog_format, @@binlog_row_image` says what the server has now). The script fails, and says why, when it can't use the log: no binary log files (binary logging off, or the logs purged), a log `mariadb-binlog` can't read (with `binlog_transaction_compression` on, for one), statements instead of rows on `fxa_profile.avatars` (`binlog_format` STATEMENT or MIXED), or deleted rows that aren't whole (`binlog_row_image` MINIMAL). It never prints an owner it couldn't read from a whole deleted row. When it reads the log but finds no deleted upload, it says so: none was deleted in the 30 days the log keeps. In each of these cases, and on MariaDB (its binary log is off), go on as follows.
 
-    Without the binary log the database no longer says whose a picture was. The files without a row are the ones whose id isn't in `SELECT LOWER(HEX(id)) FROM fxa_profile.avatars`, which you run the same way. Skip `00000000000000000000000000000000` and its sizes: that is the default picture, which never has a row. Open `https://profile.example.com/img/a/<id>` to see each other one, and only restore a picture whose owner you're sure of.
+    Without the binary log the database no longer says whose a picture was. The files without a row are the ones whose id isn't in `SELECT LOWER(HEX(id)) FROM fxa_profile.avatars`, which you run the same way. Skip `00000000000000000000000000000000` and its sizes: that is the default picture, which never has a row. Open `https://profile.example.com/img/a/<id>` to see each other one, and only restore a picture whose owner you're sure of. Then step 3 takes the account's email instead of its uid.
 
 1. Check that the picture's file is there: `docker compose exec fxa-profile ls -l /fxa/packages/fxa-profile-server/var/public/<id>`. The SQL can't see that volume, and a mistyped id of 32 hex characters would select a picture that doesn't exist.
 
-1. Put the row back and select it. Use one of the account's emails (the one it signed up with, its primary or a secondary one), the picture's id and your `FXA_PROFILE_URL`; [db/mysql/repair/avatar-restore.sql](/db/mysql/repair/avatar-restore.sql) does the rest. Double a quote in the email: `'o''neil@example.com'`.
+1. Put the row back and select it. Use the account's uid from step 1, the picture's id and your `FXA_PROFILE_URL`; [db/mysql/repair/avatar-restore.sql](/db/mysql/repair/avatar-restore.sql) does the rest. Without a uid, set `@uid = NULL, @email = 'user@example.com'` instead: one of the account's verified emails, its primary or a verified secondary one, never an unverified one (anyone can add an address that isn't theirs as an unverified secondary email). Given both, they must be the same account's. Double a quote in an email: `'o''neil@example.com'`.
 
     ```bash
-    { echo "SET @email = 'user@example.com', @id = '<id>', @base = 'https://profile.example.com';"; cat db/mysql/repair/avatar-restore.sql; } |
+    { echo "SET @uid = '<uid>', @email = NULL, @id = '<id>', @base = 'https://profile.example.com';"; cat db/mysql/repair/avatar-restore.sql; } |
       docker compose exec -T fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot'
     ```
 
-    It prints what it did: `selected <url> for <email>, uid <uid>`, or `nothing changed:` and why. It changes nothing unless the email is one account's, `@base` is the address the stored avatars are under, and the id is free or already that account's, so it can't take a picture that another account has. A deleted picture has no row left to check against: for those it trusts the email and id you give it, so take them from step 1. It replaces the avatar the account has selected now, an upload since included. Running it again changes nothing more.
+    It prints what it changed: `put back and selected <url> for …, uid <uid>` (the row and the selection), `URL corrected to <url> and selected` (a row an earlier run wrote with a wrong `@base`), `selected <url>` (a row kept, the selection only), or `nothing changed:` and why. It changes nothing unless the account is found, `@base` is the address the stored avatars are under, and the id is free or already that account's uploaded picture (never a letter avatar), so it can't take a picture that another account has. A deleted picture has no row left to check against: for those it trusts the uid (or email) and id you give it, so take them from step 1. It replaces the avatar the account has selected now, an upload since included. Running it again changes nothing more.
 
     To undo it, delete the row (its selection goes with it, and the next profile load gives the letter avatar), then drop the cache as in the next step:
 
@@ -122,7 +122,7 @@ The commands below are for compose, run in the checkout. For the Quadlets and th
       docker compose exec -T fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot'
     ```
 
-1. The profile server keeps each profile in Redis for up to an hour. The picture shows again once that runs out, or right away when you drop that account's copy, with the uid of the `selected` line:
+1. The profile server keeps each profile in Redis for up to an hour. The picture shows again once that runs out, or right away when you drop that account's copy, with the uid of the result line:
 
     ```bash
     docker compose exec fxa-profile node -e "fetch('http://localhost:1111/v1/cache/<uid>', {method: 'DELETE', headers: {authorization: 'Bearer ' + process.env.AUTH_SECRET_BEARER_TOKEN}}).then(r => console.log(r.status))"
@@ -137,7 +137,7 @@ The commands below are for compose, run in the checkout. For the Quadlets and th
 | the accounts database | `docker compose exec -T fxa-db` | `podman exec -i firefox-sync-fxa-db` | `kubectl exec -i ffs-firefox-sync-fxa-db-0 --` |
 | the profile server | `docker compose exec fxa-profile` | `podman exec firefox-sync-fxa-profile` | `kubectl exec deploy/ffs-firefox-sync-fxa-profile -c profile --` |
 | the binary log, step 1 | `docker run --rm --volumes-from "$(docker compose ps -q fxa-db):ro" …` | `podman run --rm --volumes-from firefox-sync-fxa-db:ro …` (`docker.io/library/mariadb:lts`) | copy it out first, see below |
-| the running image's label | `docker inspect -f '{{.Image}}' "$(docker compose ps -q fxa-profile)"` | `podman inspect -f '{{.Image}}' firefox-sync-fxa-profile`, then `podman image inspect -f '{{index .Labels "org.firefox-sync.upstream-patches"}}'` | `kubectl get deploy ffs-firefox-sync-fxa-profile -o jsonpath='{.spec.template.spec.containers[0].image}'` |
+| the running image's label | `docker inspect -f '{{.Image}}' "$(docker compose ps -q fxa-profile)"` | `podman inspect -f '{{.Image}}' firefox-sync-fxa-profile`, then `podman image inspect -f '{{index .Labels "org.firefox-sync.upstream-patches"}}'` | the image the pod runs, by digest: `kubectl get pod -l app.kubernetes.io/instance=ffs,app.kubernetes.io/component=fxa-profile -o jsonpath='{.items[0].status.containerStatuses[?(@.name=="profile")].imageID}'`, then `docker buildx imagetools inspect --format '{{index .Image.Config.Labels "org.firefox-sync.upstream-patches"}}' <that image>` |
 
 With the chart, copy the binary log out of the database's pod, then read the copy. 30 days of it can take gigabytes: check the size first, and copy it to a directory outside the checkout, here `/tmp/binlogs`:
 
@@ -147,7 +147,7 @@ mkdir /tmp/binlogs && kubectl exec ffs-firefox-sync-fxa-db-0 -- sh -c 'cd /var/l
 docker run --rm -v /tmp/binlogs:/binlogs:ro -v "$PWD/db/mysql/repair:/repair:ro" --entrypoint sh mariadb:lts /repair/avatar-owners.sh /binlogs
 ```
 
-Delete `/tmp/binlogs` afterwards: it holds the accounts' data. With your own database server, run steps 3 and 4 with your client as a user that can write `fxa_profile` and read `fxa.emails`. If yours keeps a binary log, find its files with `SHOW VARIABLES LIKE 'log_bin_basename'` (for example `/var/lib/mysql/mysqld-bin`), copy them out as above and give the script their directory and name: `/repair/avatar-owners.sh /binlogs mysqld-bin`. A MariaDB server's own binary log works too.
+Delete `/tmp/binlogs` afterwards: it holds the accounts' data. With your own database server, run step 1's queries, step 3 and its undo with your client, as a user that can write `fxa_profile` and read `fxa.accounts` and `fxa.emails`; step 4 as for compose. If yours keeps a binary log, check it is one of whole rows (`SHOW VARIABLES LIKE 'binlog_format'` ROW, `SHOW VARIABLES LIKE 'binlog_row_image'` FULL; the script refuses another one), find its files with `SHOW VARIABLES LIKE 'log_bin_basename'` (for example `/var/lib/mysql/mysqld-bin`), copy them out as above and give the script their directory and name: `/repair/avatar-owners.sh /binlogs mysqld-bin`. A MariaDB server's own binary log works too, in ROW format.
 
 ## Backups
 

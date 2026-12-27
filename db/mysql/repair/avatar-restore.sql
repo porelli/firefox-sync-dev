@@ -3,26 +3,36 @@
 -- accounts image that has the fix: else the next profile load deletes the row again.
 --
 -- Set first, in the same session (the client's input, before this file):
---   @email  one of the account's emails: the one it signed up with, its primary or a
---           secondary one (a quote in it doubled: 'o''neil@example.com')
+--   @uid    the account's uid, 32 hex characters, as avatar-owners.sh lists it; or NULL
+--   @email  one of the account's verified emails (its primary, or a verified secondary one),
+--           a quote in it doubled: 'o''neil@example.com'; or NULL. With @uid as well, both
+--           must be the same account's
 --   @id     the picture's id, 32 hex characters: the name of its file in the profile images,
 --           which must be there (the SQL can't see that volume)
 --   @base   FXA_PROFILE_URL, e.g. 'https://profile.example.com': the one the profile server has
 --           written its avatars under
--- It changes nothing unless the email is one account's, @base is the address of the avatars
--- already stored, and the id is either free (no row) or already that account's picture: it
--- can't take a picture another account has. A deleted picture has no row left to check
--- against: for those it trusts @email and @id (take them from the binary log where you can).
--- It replaces the account's selected avatar. Run again, it changes nothing more; run with the
--- right @base after a wrong one, it corrects the URL it wrote. The last line says what it did.
+-- It changes nothing unless the account is found, @base is the address of the avatars already
+-- stored, and the id is either free (no row) or already that account's uploaded picture (not a
+-- letter avatar): it can't take a picture another account has. A deleted picture has no row
+-- left to check against: for those it trusts @uid (or @email) and @id; take them from the
+-- binary log where you can. It replaces the account's selected avatar. The last line says what
+-- it changed. Run again, it changes nothing more; run with the right @base after a wrong one,
+-- it corrects the URL it wrote.
 -- Undo: DELETE FROM fxa_profile.avatars WHERE id = UNHEX('<id>') AND userId = UNHEX('<uid>');
 -- (its selection goes with it; the next profile load gives the letter avatar).
 
-SET @email = LOWER(TRIM(@email));
+SET @email = NULLIF(LOWER(TRIM(@email)), '');
+SET @uid = NULLIF(LOWER(TRIM(@uid)), '');
 SET @id = LOWER(TRIM(@id));
 SET @base = TRIM(TRAILING '/' FROM TRIM(@base));
--- fxa.emails: every address of every account, each of one account only (UNIQUE)
-SET @uid = (SELECT uid FROM fxa.emails WHERE normalizedEmail = @email);
+-- fxa.emails: every address of every account, each of one account only (UNIQUE); verified
+-- only: anyone can add an address that isn't theirs as an unverified secondary email
+SET @by_email = (SELECT uid FROM fxa.emails WHERE normalizedEmail = @email AND isVerified = 1);
+SET @by_uid = (SELECT uid FROM fxa.accounts WHERE @uid REGEXP '^[0-9a-f]{32}$' AND uid = UNHEX(@uid));
+SET @acct = CASE
+  WHEN @uid IS NOT NULL AND @email IS NOT NULL THEN IF(@by_uid = @by_email, @by_uid, NULL)
+  ELSE COALESCE(@by_uid, @by_email) END;
+SET @who = COALESCE(@email, 'the account');
 SET @bid = IF(@id REGEXP '^[0-9a-f]{32}$', UNHEX(@id), NULL);
 SET @url = CONCAT(@base, '/img/a/', @id);
 -- @base is where the stored avatars are: a letter avatar (<base>/v1/avatar/<letter>, as the bug
@@ -30,31 +40,42 @@ SET @url = CONCAT(@base, '/img/a/', @id);
 SET @base_ok = IFNULL(@base REGEXP '^https?://[^/]+' AND EXISTS (SELECT 1 FROM fxa_profile.avatars
   WHERE LEFT(url, CHAR_LENGTH(@base) + 11) = CONCAT(@base, '/v1/avatar/')
      OR LEFT(url, CHAR_LENGTH(@base) + 7) = CONCAT(@base, '/img/a/')), 0);
+SET @go = @acct IS NOT NULL AND @bid IS NOT NULL AND @base_ok;
+-- the row of that id before: none, this account's upload, or something else
+SET @row_url = (SELECT url FROM fxa_profile.avatars WHERE id = @bid AND userId = @acct);
+SET @row_other = EXISTS (SELECT 1 FROM fxa_profile.avatars WHERE id = @bid AND userId <> @acct);
 
--- the picture's row, only for a free id, an existing account and the right @base
+-- the picture's row, only for a free id
 INSERT INTO fxa_profile.avatars (id, url, userId, providerId)
-  SELECT @bid, @url, @uid, p.id FROM fxa_profile.avatar_providers p
-  WHERE p.name = 'fxa' AND @uid IS NOT NULL AND @bid IS NOT NULL AND @base_ok
-    AND NOT EXISTS (SELECT 1 FROM fxa_profile.avatars a WHERE a.id = @bid);
+  SELECT @bid, @url, @acct, p.id FROM fxa_profile.avatar_providers p
+  WHERE p.name = 'fxa' AND @go AND @row_url IS NULL AND NOT @row_other;
+SET @inserted = ROW_COUNT();
 
--- that account's row with another URL: the one a wrong @base wrote, corrected
+-- that account's upload with another URL: the one a wrong @base wrote, corrected (a letter
+-- avatar, <…>/v1/avatar/<letter>, never)
 UPDATE fxa_profile.avatars SET url = @url
-  WHERE id = @bid AND userId = @uid AND @base_ok AND url <> @url AND url LIKE '%/img/a/%';
+  WHERE id = @bid AND userId = @acct AND @go AND url <> @url AND url LIKE '%/img/a/%';
+SET @corrected = ROW_COUNT();
 
--- selected, only if the row is this account's (also a row kept but not selected, as accounts
--- images before v1.344.0 left it)
+-- selected, only this account's upload of that URL (also a row kept but not selected, as
+-- accounts images before v1.344.0 left it)
 INSERT INTO fxa_profile.avatar_selected (userId, avatarId)
-  SELECT userId, id FROM fxa_profile.avatars WHERE id = @bid AND userId = @uid AND @base_ok
+  SELECT userId, id FROM fxa_profile.avatars WHERE id = @bid AND userId = @acct AND url = @url AND @go
   ON DUPLICATE KEY UPDATE avatarId = VALUES(avatarId);
+SET @selected = ROW_COUNT();
 
+SET @tail = CONCAT(' for ', @who, ', uid ', LOWER(HEX(@acct)), ': now drop the profile cache of that uid');
 SELECT CASE
-  WHEN @uid IS NULL THEN 'nothing changed: no account with that email'
+  WHEN @uid IS NULL AND @email IS NULL THEN 'nothing changed: set @uid or @email'
+  WHEN @uid IS NOT NULL AND @by_uid IS NULL THEN 'nothing changed: no account with that uid'
+  WHEN @email IS NOT NULL AND @by_email IS NULL THEN 'nothing changed: no account with that email (verified)'
+  WHEN @acct IS NULL THEN 'nothing changed: @uid and @email are two different accounts'
   WHEN @bid IS NULL THEN 'nothing changed: the id is not 32 hex characters'
   WHEN NOT @base_ok THEN 'nothing changed: no avatar is stored under that @base, set it to FXA_PROFILE_URL'
-  WHEN EXISTS (SELECT 1 FROM fxa_profile.avatar_selected s JOIN fxa_profile.avatars a ON a.id = s.avatarId
-               WHERE s.userId = @uid AND s.avatarId = @bid AND a.url = @url)
-    THEN CONCAT('selected ', @url, ' for ', @email, ', uid ', LOWER(HEX(@uid)), ': now drop the profile cache of that uid')
-  WHEN EXISTS (SELECT 1 FROM fxa_profile.avatars WHERE id = @bid AND userId = @uid)
-    THEN 'nothing changed: that id is a row of this account that is not an uploaded picture'
-  ELSE 'nothing changed: that id is another account''s picture'
+  WHEN @row_other THEN 'nothing changed: that id is another account''s picture'
+  WHEN @row_url IS NOT NULL AND @row_url NOT LIKE '%/img/a/%' THEN 'nothing changed: that id is not an uploaded picture of this account (a letter avatar, or another provider''s)'
+  WHEN @inserted > 0 THEN CONCAT('put back and selected ', @url, @tail)
+  WHEN @corrected > 0 THEN CONCAT('URL corrected to ', @url, ' and selected', @tail)
+  WHEN @selected > 0 THEN CONCAT('selected ', @url, @tail)
+  ELSE CONCAT('nothing changed: ', @url, ' is already selected for ', @who, ', uid ', LOWER(HEX(@acct)))
 END AS result;

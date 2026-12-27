@@ -145,17 +145,18 @@
 #     compose/fxa.yml (keep GOOGLE_AUTH_ENABLED and APPLE_AUTH_ENABLED). Remove the ports directory.
 
 # Not pinned yet: the pull request is not opened (porelli/fxa fix-profile-monogram-prefix,
-# 66633743bc, on mozilla/fxa main ee2e2b0327). Once it has a number: fill pr and base (the merge
+# e16e2f51a3, on mozilla/fxa main ee2e2b0327). Once it has a number: fill pr and base (the merge
 # base) and uncomment; set FXA_AVATAR_FIX_PR in tests/fxa_fix.sh to mozilla/fxa#<number>; replace
 # mozilla/fxa#<number> in CHANGELOG.md, docs/accounts.md#profile-pictures and
-# docs/troubleshooting.md; a CHANGELOG entry under Fixed if the Added one was released. It
-# applies to v1.350.0 as it is (no port).
+# docs/troubleshooting.md (the branch's docs CI fails until then: check_docs_coverage.py). The
+# CHANGELOG entry and the docs are written as they read with the fix pinned. It applies to
+# v1.350.0 as it is (no port).
 # - id: fxa-profile-monogram-prefix
 #   repo: mozilla/fxa
 #   pr: <number>
 #   head_repo: porelli/fxa
 #   base: ee2e2b0327a3620e921d1c2aa73156c56f1a5180
-#   sha: 66633743bc9b6cb051209696e59798b1f399d1ae
+#   sha: e16e2f51a3f0c33b49ca2c5ce09a596875533311
 #   component: fxa-mono
 #   why: >-
 #     fix(profile-server, settings): tell monograms apart by their full URL. The profile server
@@ -165,5 +166,5 @@
 #     page had the same prefix check and showed an uploaded picture as the letter avatar.
 #   when_released: >-
 #     Add the line "mozilla/fxa#<number> <that release>" to config/fxa/fixed-in, and in
-#     docs/accounts.md#profile-pictures and docs/troubleshooting.md say that release instead of
-#     "our accounts images once they carry the fix".
+#     docs/accounts.md#profile-pictures and docs/troubleshooting.md name that release
+#     where they say "Mozilla's releases up to v1.350.0 at least".

@@ -1,6 +1,6 @@
 # The uploaded profile pictures whose rows were deleted, and their accounts, from the accounts
 # database's binary log on MySQL (issue #31, docs/troubleshooting.md#a-profile-picture-goes-back-to-the-letter-avatar).
-# avatar-owners.sh runs it on the output of MariaDB's client (the MySQL images have no mysqlbinlog)
+# avatar-owners.sh runs it (-v bad=<file>) on the output of MariaDB's client (the MySQL images have no mysqlbinlog)
 #   mariadb-binlog -d fxa_profile -T avatars --base64-output=DECODE-ROWS -v binlog.[0-9]*
 # and it prints one line per deleted upload, oldest first: its id (its file's name) and the
 # account's uid, both in hex. Run with LC_ALL=C. Not tried on MySQL's own mysqlbinlog.
@@ -21,16 +21,38 @@ function hex(v,   out, i, c, h) {
   }
   return out
 }
-# a deleted row of fxa_profile.avatars: @1 id, @2 url, @3 userId
-/^### DELETE FROM `fxa_profile`.`avatars`$/ { row = 1; url = ""; next }
-row && /^###   @2=/ { url = substr($0, 11, length($0) - 11) }
-row && /^###   @3=/ {
-  if (url ~ /\/img\/a\/[0-9a-f]+$/) {
-    sub(/.*\/img\/a\//, "", url)
-    uid = hex(substr($0, 11, length($0) - 11))
-    if (length(uid) <= 26 && escapes) uid = "?"
-    else while (length(uid) < 32) uid = uid "00"
-    print url, (uid ~ /^[0-9a-f]+$/ && length(uid) == 32 ? uid : "?")
-  }
+# a deleted row of fxa_profile.avatars: @1 id, @2 url, @3 userId, each in its own event's
+# block (a row event's lines, "### …"). An owner is printed only from a whole row: a DELETE
+# without @2 and @3 (binlog_row_image MINIMAL) or a statement on the table (binlog_format
+# STATEMENT or MIXED) is written to the file named by -v bad=…, and avatar-owners.sh refuses.
+function done_row() {
+  if (row && !(got2 && got3)) print "minimal" > bad
+  else if (row && url ~ /\/img\/a\/[0-9a-f]+$/) { sub(/.*\/img\/a\//, "", url); print url, uid }
   row = 0
 }
+/^### (INSERT INTO|UPDATE|DELETE FROM) / {
+  done_row()
+  if ($0 == "### DELETE FROM `fxa_profile`.`avatars`") { row = 1; url = ""; uid = ""; got2 = got3 = 0 }
+  next
+}
+# a statement (a Query event, the first line of its SQL after its SET and use lines; not the
+# lines of a procedure's body that a CREATE PROCEDURE has) that writes the table
+/^#[0-9].*\tQuery\t/ { done_row(); query = 1; next }
+!/^###/ {
+  done_row()
+  if (query && !/^(SET |use |\/\*!|#)/) {
+    low = tolower($0)
+    if (low ~ /^(delete|insert|update|replace)[ \t]/ && low ~ /avatars/) print "statement" > bad
+    query = 0
+  }
+  next
+}
+row && /^###   @2=/ { url = substr($0, 11, length($0) - 11); got2 = 1 }
+row && /^###   @3=/ {
+  uid = hex(substr($0, 11, length($0) - 11))
+  if (length(uid) <= 26 && escapes) uid = "?"
+  else while (length(uid) < 32) uid = uid "00"
+  if (!(uid ~ /^[0-9a-f]+$/ && length(uid) == 32)) uid = "?"
+  got3 = 1
+}
+END { done_row() }

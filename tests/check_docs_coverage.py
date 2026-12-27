@@ -22,9 +22,10 @@ Usage: python3 -I tests/check_docs_coverage.py [--root DIR]
   lists the kinds a destination gets.
 - Setup checks: the name of every setupCheck{Name: ...} (and c.Name = "...") of admin/*.go,
   up to its " (", is in bold in docs/admin/monitoring.md#setup-checks (**Sync node**).
-- Placeholders: no "mozilla/fxa#<number>" (an upstream pull request not opened yet, as the
-  commented-out entries of upstream-patches.yml have it) in CHANGELOG.md or docs/: a branch
-  with one is not ready to merge until the pull request has its number.
+- Placeholders (--only placeholders; the rest: --only coverage): no upstream pull request
+  without its number, such as "mozilla/fxa#<number>" (one not opened yet, as the commented-out
+  entries of upstream-patches.yml have it), in CHANGELOG.md or docs/: a branch with one is not
+  ready to merge until the pull request has its number.
 
 Prints one line per gap, file:line: what is not in which page, and exits 1 when there is
 any. Stdlib only.
@@ -41,7 +42,9 @@ links = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(links)
 
 SETTINGS = "docs/reference/settings.md"
-PLACEHOLDER = re.compile(r"[\w.-]+/[\w.-]+#<number>")
+# an upstream pull request without its number: mozilla/fxa#<number>, #NNNN, #TBD... (a repository
+# of mozilla's or mozilla-services', not a path's anchor: docs/a.md#b)
+PLACEHOLDER = re.compile(r"(?<![\w/.-])(?:mozilla|mozilla-services)/[\w.-]+#(?!\d)[^\s)\],;`]*")
 VALUES = "charts/firefox-sync/values.yaml"
 MONITORING = "docs/admin/monitoring.md"
 ALERTS = "docs/admin/alerts.md"
@@ -301,12 +304,15 @@ class Coverage:
             if not p.is_file():
                 continue
             for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
-                if PLACEHOLDER.search(line):
+                for m in PLACEHOLDER.finditer(line):
                     self.error(p.relative_to(self.root).as_posix(), n,
-                               "mozilla/fxa#<number>: the upstream pull request's number, once it is opened")
+                               f"{m.group(0)}: the upstream pull request's number, once it is opened")
 
-    def check_all(self):
-        self.check_placeholders()
+    def check_all(self, only=None):
+        if only in (None, "placeholders"):
+            self.check_placeholders()
+        if only == "placeholders":
+            return
         self.check_values()
         self.check_metrics()
         self.check_events()
@@ -317,9 +323,10 @@ class Coverage:
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--root", default=Path(__file__).resolve().parent.parent, help="the repository (default: this one)")
+    p.add_argument("--only", choices=["coverage", "placeholders"], help="only these checks (default: all)")
     args = p.parse_args(argv)
     c = Coverage(args.root)
-    c.check_all()
+    c.check_all(args.only)
     for e in c.errors:
         print(e)
     print(f"{len(c.errors)} gap(s) in the docs", file=sys.stderr)

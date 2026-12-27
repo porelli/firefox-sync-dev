@@ -152,8 +152,11 @@ class Admin(unittest.TestCase):
 
     def test_placeholders(self):
         errors = run({"CHANGELOG.md": "- fixed by mozilla/fxa#21494\n- comes with mozilla/fxa#<number>\n",
-                      "docs/a/b.md": "x\n\nsee mozilla/fxa#<number>, once\n"}, "check_placeholders")
-        self.assertEqual([e.split(": ")[0] for e in errors], ["CHANGELOG.md:2", "docs/a/b.md:3"])
+                      "docs/a/b.md": "x\n\nsee mozilla/fxa#<number>, once; mozilla-services/syncstorage-rs#TBD\n"
+                                     "[a](accounts.md#profile-pictures) https://github.com/mozilla/fxa#readme <repository>#<number>\n"},
+                     "check_placeholders")
+        self.assertEqual([e.split(": ")[0] for e in errors], ["CHANGELOG.md:2", "docs/a/b.md:3", "docs/a/b.md:3"])
+        self.assertIn("mozilla-services/syncstorage-rs#TBD:", errors[2])
 
     def test_missing_section(self):
         files = dict(self.files, **{"docs/admin/monitoring.md": "# Monitoring\n"})
