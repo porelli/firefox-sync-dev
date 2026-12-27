@@ -32,13 +32,12 @@ fxa_image_tag() { case "${1##*/}" in *@*) ;; *:*) printf '%s' "${1##*:}" ;; esac
 # e.g. mozilla/fxa#12345. Empty: no accounts image has it.
 FXA_AVATAR_FIX_PR=
 # fxa_avatar_fix <image> [docker|podman]: prints 1 if the accounts image keeps an uploaded
-# profile picture, else 0 (test_fxa_flow.py's FXA_AVATAR_FIX). FXA_AVATAR_FIX set: that
+# profile picture, else 0 (test_fxa_flow.py's FXA_AVATAR_FIX). FXA_AVATAR_FIX set (0 or 1): that
+# value, for an image whose labels don't say it (one patched by hand); any other value fails
 fxa_avatar_fix() {
-  if [ -n "${FXA_AVATAR_FIX:-}" ]; then
-    printf '%s' "${FXA_AVATAR_FIX}"
-  elif [ -n "${FXA_AVATAR_FIX_PR}" ] && fxa_image_fixed "${FXA_AVATAR_FIX_PR}" "$@"; then
-    printf 1
-  else
-    printf 0
-  fi
+  case "${FXA_AVATAR_FIX:-}" in
+    0|1) printf '%s' "${FXA_AVATAR_FIX}" ;;
+    "") if [ -n "${FXA_AVATAR_FIX_PR}" ] && fxa_image_fixed "${FXA_AVATAR_FIX_PR}" "$@"; then printf 1; else printf 0; fi ;;
+    *) echo "FXA_AVATAR_FIX: 0 or 1, not ${FXA_AVATAR_FIX}" >&2; return 2 ;;
+  esac
 }

@@ -145,21 +145,24 @@
 #     compose/fxa.yml (keep GOOGLE_AUTH_ENABLED and APPLE_AUTH_ENABLED). Remove the ports directory.
 
 # Not pinned yet: the pull request is not opened (porelli/fxa fix-profile-monogram-prefix,
-# c85061a809, on mozilla/fxa main ee2e2b0327). Once it has a number, fill pr and base (the merge
-# base), uncomment, and set FXA_AVATAR_FIX_PR in tests/fxa_fix.sh to mozilla/fxa#<number>. It
+# 5be38f32e2, on mozilla/fxa main ee2e2b0327). Once it has a number: fill pr and base (the merge
+# base) and uncomment; set FXA_AVATAR_FIX_PR in tests/fxa_fix.sh to mozilla/fxa#<number>; replace
+# mozilla/fxa#<number> in CHANGELOG.md, docs/accounts.md#profile-pictures and
+# docs/troubleshooting.md; a CHANGELOG entry under Fixed if the Added one was released. It
 # applies to v1.350.0 as it is (no port).
 # - id: fxa-profile-monogram-prefix
 #   repo: mozilla/fxa
 #   pr: <number>
 #   head_repo: porelli/fxa
 #   base: ee2e2b0327a3620e921d1c2aa73156c56f1a5180
-#   sha: c85061a809184489324e195f80f3ad3cf3c5abd2
+#   sha: 5be38f32e267e1c4a4eee22345831ec00fa77768
 #   component: fxa-mono
 #   why: >-
-#     fix(profile-server): tell monograms apart by their full URL prefix. The profile server
+#     fix(profile-server, settings): tell monograms apart by their full URL. The profile server
 #     takes any avatar under its PUBLIC_URL for a letter avatar, and the stack serves the
 #     uploaded pictures from FXA_PROFILE_URL/img/, under it: the next profile load replaced an
-#     uploaded picture with the letter avatar and deleted its row (issue #31).
+#     uploaded picture with the letter avatar and deleted its row (issue #31). The settings
+#     page had the same prefix check and showed an uploaded picture as the letter avatar.
 #   when_released: >-
 #     Add the line "mozilla/fxa#<number> <that release>" to config/fxa/fixed-in, and in
 #     docs/accounts.md#profile-pictures and docs/troubleshooting.md say that release instead of

@@ -1063,7 +1063,7 @@ echo "== sign-up, OAuth and sync through self-hosted FxA"
 refused_verify() { dc logs --no-log-prefix fxa-auth 2>&1 | grep -c '"event":"route./verify.400'; }
 verify_before=$(refused_verify)
 # whether the accounts image, pulled by now, keeps an uploaded profile picture (test_uploaded_avatar_stays)
-FXA_AVATAR_FIX=$(fxa_avatar_fix "${fxa_tested}")
+FXA_AVATAR_FIX=$(fxa_avatar_fix "${fxa_tested}") || exit 2
 export FXA_AVATAR_FIX
 echo "accounts image ${fxa_tested}: FXA_AVATAR_FIX=${FXA_AVATAR_FIX} (tests/fxa_fix.sh)"
 dc run --rm -T --no-deps --user root \
@@ -1076,6 +1076,40 @@ dc run --rm -T --no-deps --user root \
   -c "cd /app && $(pytest_sh "/tests/test_fxa_flow.py ${PYTEST_ARGS}")" < /dev/null
 check "$?" 0 "self-hosted FxA flow tests"
 check "$(( $(refused_verify) - verify_before ))" 1 "the opaque token of another accounts server refused by the stack's fxa-auth (/v1/verify 400), where the tokenserver asked"
+if [ "${FXA_DB_CONTAINERS:-1}" != 0 ]; then
+  echo "== the uploaded picture given back, as docs/troubleshooting.md#a-profile-picture-goes-back-to-the-letter-avatar does it"
+  # the client as the docs run it, the SQL on stdin
+  doc_sql() { dc exec -T fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
+  avatar_restore() { { echo "SET @email = '$1', @id = '$2', @base = '${FXA_PROFILE_URL}';"; cat "${CODE}/db/mysql/repair/avatar-restore.sql"; } | doc_sql; }
+  avatar_selected() { echo "SELECT LOWER(HEX(userId)), LOWER(HEX(avatarId)) FROM fxa_profile.avatar_selected ORDER BY 1;" | doc_sql | tr '\t\n' ': '; }
+  # test_uploaded_avatar_stays' upload, the newest file, and its account, the newest ffs-…@example.com
+  avatar_id=$(dc exec -T fxa-profile ls -t /fxa/packages/fxa-profile-server/var/public | grep -m1 -E '^[0-9a-f]{32}$')
+  avatar_owner=$(echo "SELECT normalizedEmail FROM fxa.accounts WHERE normalizedEmail LIKE 'ffs-%@example.com' ORDER BY createdAt DESC LIMIT 1;" | doc_sql)
+  avatar_uid=$(echo "SELECT LOWER(HEX(uid)) FROM fxa.accounts WHERE normalizedEmail = '${avatar_owner}';" | doc_sql)
+  check "$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | doc_sql)" "${FXA_AVATAR_FIX}" \
+    "the upload ${avatar_id} of ${avatar_owner}: its row $([ "${FXA_AVATAR_FIX}" = 1 ] && echo kept || echo "deleted (upstream's bug)")"
+  if [ "${FXA_DB}" = mysql ] && [ "${FXA_AVATAR_FIX}" = 0 ]; then
+    check "$(docker run --rm --volumes-from "$(dc ps -q fxa-db)" -v "${CODE}/db/mysql/repair:/repair:ro" --entrypoint sh mariadb:lts \
+      -c 'cd /var/lib/mysql && mariadb-binlog -d fxa_profile -T avatars --base64-output=DECODE-ROWS -v binlog.[0-9]* 2> /dev/null | LC_ALL=C awk -f /repair/avatar-owners.awk' | grep -c "^${avatar_id} ${avatar_uid}$")" 1 \
+      "MySQL's binary log names the deleted upload's account (db/mysql/repair/avatar-owners.awk)"
+  fi
+  before=$(avatar_selected)
+  check "$(avatar_restore nobody@example.org "${avatar_id}")|$(avatar_restore "${avatar_owner}" 0123)|$(avatar_selected)" \
+    "nothing changed: no account with that email|nothing changed: the id is not 32 hex characters|${before}" "the restore: an unknown email or a wrong id change nothing"
+  check "$(avatar_restore "${avatar_owner}" "${avatar_id}")|$(avatar_restore "${avatar_owner}" "${avatar_id}")" \
+    "selected ${avatar_id} for ${avatar_owner}: now drop the profile cache|selected ${avatar_id} for ${avatar_owner}: now drop the profile cache" "the restore selects the upload for its account, again the same"
+  after=$(avatar_selected)
+  # a wrong id: another account's picture (its row made here, for a uid of no account)
+  other_id=$(printf 'ab%.0s' $(seq 16)) other_uid=$(printf 'cd%.0s' $(seq 16))
+  echo "INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('${other_id}'), '${FXA_PROFILE_URL}/img/a/${other_id}', UNHEX('${other_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa';" | doc_sql
+  check "$(avatar_restore "${avatar_owner}" "${other_id}")|$(avatar_selected)|$(echo "SELECT LOWER(HEX(userId)) FROM fxa_profile.avatars WHERE id = UNHEX('${other_id}');" | doc_sql)" \
+    "nothing changed: that id is another account's picture|${after}|${other_uid}" "the restore with another account's picture id changes nothing, that picture stays the other account's"
+  echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${other_id}');" | doc_sql
+  check "$(echo "SELECT COUNT(*) FROM fxa_profile.avatars a JOIN fxa_profile.avatar_selected s ON s.avatarId = a.id AND s.userId = a.userId WHERE a.id = UNHEX('${avatar_id}') AND a.url = '${FXA_PROFILE_URL}/img/a/${avatar_id}';" | doc_sql)" 1 \
+    "its row back, with its URL, selected for its own account"
+  check "$(dc exec -T fxa-profile node -e "fetch('http://localhost:1111/v1/cache/${avatar_uid}', {method: 'DELETE', headers: {authorization: 'Bearer ' + process.env.AUTH_SECRET_BEARER_TOKEN}}).then(r => console.log(r.status))")" 200 \
+    "the account's profile cache dropped"
+fi
 fi
 
 admin_errors() { dc logs ffs-admin 2>&1 | grep -E '(pruning|metrics|event log|database size|rendering [^:]*): '; }

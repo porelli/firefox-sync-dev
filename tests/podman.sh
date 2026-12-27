@@ -1579,6 +1579,21 @@ if [ -z "${SKIP_FXA:-}" ]; then
     'ffs_up{component="Accounts Redis"} 1' 'ffs_accounts 0')" all "admin UI reaches the accounts services (quadlets)"
   check "$(podman healthcheck run firefox-sync-admin > /dev/null 2>&1; echo $?)" 0 "admin UI healthcheck (quadlets with accounts)"
   check "$(curl -s http://127.0.0.1:${ADMIN_PORT}/login | grep -c '>Sign in with Mozilla account</a>')" 1 "admin UI offers the accounts' sign-in (quadlets)"
+  # docs/troubleshooting.md#other-setups: the Quadlets' forms of the profile picture restore
+  # (issue #31; tests/e2e-fxa.sh and tests/helm-fxa.sh run it on a real upload): the SQL in
+  # firefox-sync-fxa-db (nothing for an unknown email), the binary log read through
+  # --volumes-from (MySQL), the profile cache dropped in firefox-sync-fxa-profile
+  got=$({ echo "SET @email = 'nobody@example.org', @id = '$(printf '0%.0s' $(seq 32))', @base = 'https://profile.fxa.invalid';"; cat db/mysql/repair/avatar-restore.sql; } |
+    podman exec -i firefox-sync-fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot' 2>&1 | tail -n 1)
+  check "${got}" "nothing changed: no account with that email" "avatar-restore.sql through podman exec -i firefox-sync-fxa-db (quadlets, ${FXA_DB})"
+  if [ "${FXA_DB}" = mysql ]; then
+    # (no upload here: the list is empty, the log has to be there and readable)
+    got=$(podman run --rm --volumes-from firefox-sync-fxa-db -v "$PWD/db/mysql/repair:/repair:ro" --entrypoint sh docker.io/library/mariadb:lts \
+      -c 'cd /var/lib/mysql && ls binlog.[0-9]* > /dev/null && mariadb-binlog -d fxa_profile -T avatars --base64-output=DECODE-ROWS -v binlog.[0-9]* 2> /dev/null | LC_ALL=C awk -f /repair/avatar-owners.awk && echo read' 2>&1 | tail -n 1)
+    check "${got}" read "the binary log read with avatar-owners.awk through podman run --volumes-from firefox-sync-fxa-db (quadlets)"
+  fi
+  check "$(podman exec firefox-sync-fxa-profile node -e "fetch('http://localhost:1111/v1/cache/$(printf '0%.0s' $(seq 32))', {method: 'DELETE', headers: {authorization: 'Bearer ' + process.env.AUTH_SECRET_BEARER_TOKEN}}).then(r => console.log(r.status))" 2>&1)" 200 \
+    "the profile cache dropped through podman exec firefox-sync-fxa-profile (quadlets)"
   # the backup of the accounts runs with that of Sync, before it (WantedBy=, Before=)
   timeout 600 systemctl --user start firefox-sync-backup.service
   check "$?" 0 "systemctl --user start firefox-sync-backup.service (quadlets with accounts)"
