@@ -2,15 +2,19 @@
 -- docs/troubleshooting.md#a-profile-picture-goes-back-to-the-letter-avatar). Run it only with an
 -- accounts image that has the fix: else the next profile load deletes the row again.
 --
--- Set first, in the same session (the client's input, before this file):
+-- Run it through avatar-restore.sh, which checks the inputs and sets them before this file:
+--   avatar-restore.sh (--uid UID | --email EMAIL) --id ID --base FXA_PROFILE_URL | <client>
+-- Don't write that SET line by hand with an address from someone's message in quotes: under the
+-- default sql_mode a backslash before a quote ends the string, doubled or not, and the rest runs
+-- as SQL, as root. avatar-restore.sh passes the email and @base as hex (CONVERT(X'…' USING
+-- utf8mb4)), which nothing in them can end. Its inputs:
 --   @uid    the account's uid, 32 hex characters, as avatar-owners.sh lists it; or NULL
---   @email  one of the account's verified emails (its primary, or a verified secondary one),
---           a quote in it doubled: 'o''neil@example.com'; or NULL. With @uid as well, both
---           must be the same account's
+--   @email  one of the account's verified emails (its primary, or a verified secondary one); or
+--           NULL. With @uid as well, both must be the same account's
 --   @id     the picture's id, 32 hex characters: the name of its file in the profile images,
 --           which must be there (the SQL can't see that volume)
---   @base   FXA_PROFILE_URL, e.g. 'https://profile.example.com': the one the profile server has
---           written its avatars under
+--   @base   FXA_PROFILE_URL, e.g. https://profile.example.com: the one the profile server has
+--           written its avatars under (the URL is written with the case they have)
 -- It changes nothing unless the account is found, @base is the address of the avatars already
 -- stored, and the id is either free (no row) or already that account's uploaded picture (not a
 -- letter avatar): it can't take a picture another account has. A deleted picture has no row
@@ -34,12 +38,15 @@ SET @acct = CASE
   ELSE COALESCE(@by_uid, @by_email) END;
 SET @who = COALESCE(@email, 'the account');
 SET @bid = IF(@id REGEXP '^[0-9a-f]{32}$', UNHEX(@id), NULL);
-SET @url = CONCAT(@base, '/img/a/', @id);
 -- @base is where the stored avatars are: a letter avatar (<base>/v1/avatar/<letter>, as the bug
--- left one for each account it hit) or an upload (<base>/img/a/<id>) under it
-SET @base_ok = IFNULL(@base REGEXP '^https?://[^/]+' AND EXISTS (SELECT 1 FROM fxa_profile.avatars
-  WHERE LEFT(url, CHAR_LENGTH(@base) + 11) = CONCAT(@base, '/v1/avatar/')
-     OR LEFT(url, CHAR_LENGTH(@base) + 7) = CONCAT(@base, '/img/a/')), 0);
+-- left one for each account it hit) or an upload (<base>/img/a/<id>) under it. The comparison
+-- ignores case; @base then takes the stored avatars' own, so the URL written is theirs
+SET @stored = (SELECT LEFT(url, CHAR_LENGTH(@base)) FROM fxa_profile.avatars
+  WHERE @base REGEXP '^https?://[^/]+' AND (LEFT(url, CHAR_LENGTH(@base) + 11) = CONCAT(@base, '/v1/avatar/')
+     OR LEFT(url, CHAR_LENGTH(@base) + 7) = CONCAT(@base, '/img/a/')) LIMIT 1);
+SET @base_ok = @stored IS NOT NULL;
+SET @base = COALESCE(@stored, @base);
+SET @url = CONCAT(@base, '/img/a/', @id);
 SET @go = @acct IS NOT NULL AND @bid IS NOT NULL AND @base_ok;
 -- the row of that id before: none, this account's upload, or something else
 SET @row_url = (SELECT url FROM fxa_profile.avatars WHERE id = @bid AND userId = @acct);

@@ -1585,8 +1585,8 @@ if [ -z "${SKIP_FXA:-}" ]; then
   # --volumes-from :ro (MySQL: a row deleted here found in it, rootless podman reading the
   # database's files), the profile cache dropped in firefox-sync-fxa-profile
   q_sql() { podman exec -i firefox-sync-fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
-  got=$({ echo "SET @uid = NULL, @email = 'nobody@example.org', @id = '$(printf '0%.0s' $(seq 32))', @base = 'https://profile.fxa.invalid';"; cat db/mysql/repair/avatar-restore.sql; } | q_sql | tail -n 1)
-  check "${got}" "nothing changed: no account with that email (verified)" "avatar-restore.sql through podman exec -i firefox-sync-fxa-db (quadlets, ${FXA_DB})"
+  got=$(sh db/mysql/repair/avatar-restore.sh --email "x\\'; SELECT 0x494E4A4543544544 AS injected; -- " --id "$(printf '0%.0s' $(seq 32))" --base https://profile.fxa.invalid | q_sql)
+  check "${got}" "nothing changed: no account with that email (verified)" "avatar-restore.sh through podman exec -i firefox-sync-fxa-db (quadlets, ${FXA_DB}): an unknown email, of a backslash and a quote, nothing of it run"
   q_id=$(printf 'ef%.0s' $(seq 16)) q_uid=$(printf '12%.0s' $(seq 15))00
   echo "INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('${q_id}'), 'https://profile.fxa.invalid/img/a/${q_id}', UNHEX('${q_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa'; DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${q_id}');" | q_sql
   got=$(podman run --rm --volumes-from firefox-sync-fxa-db:ro -v "$PWD/db/mysql/repair:/repair:ro" --entrypoint sh docker.io/library/mariadb:lts /repair/avatar-owners.sh 2>&1; echo "exit $?")

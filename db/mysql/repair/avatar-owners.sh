@@ -24,9 +24,14 @@ out=$(mktemp) failed=$(mktemp) bad=$(mktemp)
 trap 'rm -f "${out}" "${failed}" "${bad}"' EXIT
 # -d, -T: only the rows of fxa_profile.avatars are decoded. On others, those of a JSON column
 # (fxa.securityEvents'), mariadb-binlog stops without a word. Streamed into awk: nothing of the
-# decoded log is written to disk (dash has no pipefail: its failure goes to a file)
-{ mariadb-binlog -d fxa_profile -T avatars --base64-output=DECODE-ROWS -v "$@" || echo failed > "${failed}"; } |
-  LC_ALL=C awk -v bad="${bad}" -f "${here}/avatar-owners.awk" > "${out}" || echo failed > "${failed}"
+# decoded log is written to disk (dash has no pipefail: each side's failure goes to a file; when
+# awk fails, mariadb-binlog may fail too, writing into a closed pipe: awk's is the cause)
+{ mariadb-binlog -d fxa_profile -T avatars --base64-output=DECODE-ROWS -v "$@" || echo binlog >> "${failed}"; } |
+  LC_ALL=C awk -v bad="${bad}" -f "${here}/avatar-owners.awk" > "${out}" || echo awk >> "${failed}"
+if grep -qx awk "${failed}"; then
+  echo "avatar-owners: reading the decoded log failed (awk, above; /tmp full, for one): the list would miss uploads. Open the files instead." >&2
+  exit 1
+fi
 if [ -s "${failed}" ]; then
   echo "avatar-owners: mariadb-binlog could not read ${dir}/${base}.* (above; binlog_transaction_compression on, for one): the list would miss uploads. Open the files instead." >&2
   exit 1
