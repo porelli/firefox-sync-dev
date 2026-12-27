@@ -3,10 +3,10 @@
 -- accounts image that has the fix: else the next profile load deletes the row again.
 --
 -- Run it through avatar-restore.sh, which checks the inputs and sets them before this file:
---   avatar-restore.sh (--uid UID | --email EMAIL) --id ID --base FXA_PROFILE_URL | <client>
+--   avatar-restore.sh (--uid UID | --email-file FILE | both) --id ID --base FXA_PROFILE_URL | <client>
 -- Don't write that SET line by hand with an address from someone's message in quotes: under the
 -- default sql_mode a backslash before a quote ends the string, doubled or not, and the rest runs
--- as SQL, as root. avatar-restore.sh passes the email and @base as hex (CONVERT(X'…' USING
+-- as SQL, as root. avatar-restore.sh passes all four values as hex (CONVERT(X'…' USING
 -- utf8mb4)), which nothing in them can end. Its inputs:
 --   @uid    the account's uid, 32 hex characters, as avatar-owners.sh lists it; or NULL
 --   @email  one of the account's verified emails (its primary, or a verified secondary one); or
@@ -43,10 +43,15 @@ SET @who = COALESCE(@email, 'the account');
 SET @bid = IF(@id REGEXP '^[0-9a-f]{32}$', UNHEX(@id), NULL);
 -- @base is where the stored avatars are: a letter avatar (<base>/v1/avatar/<letter>, as the bug
 -- left one for each account it hit) or an upload (<base>/img/a/<id>) under it. The comparison
--- ignores case; @base then takes the stored avatars' own, so the URL written is theirs
-SET @stored = (SELECT LEFT(url, CHAR_LENGTH(@base)) FROM fxa_profile.avatars
-  WHERE @base REGEXP '^https?://[^/]+' AND (LEFT(url, CHAR_LENGTH(@base) + 11) = CONCAT(@base, '/v1/avatar/')
-     OR LEFT(url, CHAR_LENGTH(@base) + 7) = CONCAT(@base, '/img/a/')) LIMIT 1);
+-- ignores case; @base then takes the stored avatars' own, so the URL written is theirs. The
+-- URLs are compared in utf8mb4_bin, lowercased where case doesn't count: the column's collation
+-- may be any (utf8mb3 upstream, a utf8mb4 one of its own after a conversion), and two
+-- different utf8mb4 collations can't be compared (ERROR 1267)
+SET @stored = (SELECT CONVERT(LEFT(url, CHAR_LENGTH(@base)) USING utf8mb4) FROM fxa_profile.avatars
+  WHERE @base REGEXP '^https?://[^/]+'
+    AND (LOWER(CONVERT(LEFT(url, CHAR_LENGTH(@base) + 11) USING utf8mb4)) COLLATE utf8mb4_bin = LOWER(CONCAT(@base, '/v1/avatar/'))
+      OR LOWER(CONVERT(LEFT(url, CHAR_LENGTH(@base) + 7) USING utf8mb4)) COLLATE utf8mb4_bin = LOWER(CONCAT(@base, '/img/a/')))
+  LIMIT 1);
 SET @base_ok = @stored IS NOT NULL;
 SET @base = COALESCE(@stored, @base);
 SET @url = CONCAT(@base, '/img/a/', @id);
@@ -64,13 +69,13 @@ SET @inserted = ROW_COUNT();
 -- that account's upload with another URL: the one a wrong @base wrote, corrected (a letter
 -- avatar, <…>/v1/avatar/<letter>, never)
 UPDATE fxa_profile.avatars SET url = @url
-  WHERE id = @bid AND userId = @acct AND @go AND url <> @url AND url LIKE '%/img/a/%';
+  WHERE id = @bid AND userId = @acct AND @go AND CONVERT(url USING utf8mb4) COLLATE utf8mb4_bin <> @url AND url LIKE '%/img/a/%';
 SET @corrected = ROW_COUNT();
 
 -- selected, only this account's upload of that URL (also a row kept but not selected, as
 -- accounts images before v1.344.0 left it)
 INSERT INTO fxa_profile.avatar_selected (userId, avatarId)
-  SELECT userId, id FROM fxa_profile.avatars WHERE id = @bid AND userId = @acct AND url = @url AND @go
+  SELECT userId, id FROM fxa_profile.avatars WHERE id = @bid AND userId = @acct AND CONVERT(url USING utf8mb4) COLLATE utf8mb4_bin = @url AND @go
   ON DUPLICATE KEY UPDATE avatarId = VALUES(avatarId);
 SET @selected = ROW_COUNT();
 

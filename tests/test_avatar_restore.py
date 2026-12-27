@@ -3,8 +3,9 @@
 python3 -I tests/test_avatar_restore.py
 
 avatar-restore.sh: what it refuses prints nothing for the client and exits 2 (a value of several
-lines among them: a line-by-line check passed those once, with GNU grep); what it takes reaches
-the SQL only as X'<hex>', the email from stdin too. avatar-owners.awk: a statement on
+lines among them: a line-by-line check passed those once, with GNU grep; an empty value; an email
+file of more than one line, a blank one or control characters; "-" on a terminal); what it takes
+reaches the SQL only as X'<hex>', the email from a file or a pipe. avatar-owners.awk: a statement on
 fxa_profile.avatars over several lines is reported. Run in the docs workflow, on Linux (sh: dash)."""
 
 import re
@@ -21,8 +22,32 @@ BASE = "https://profile.example.com"
 SQL = "'; SELECT 0x494E4A4543544544 AS injected; -- "
 
 
-def restore(*args, stdin=""):
-    return subprocess.run(["sh", str(SCRIPT), *args], input=stdin, capture_output=True, text=True)
+def restore(*args, stdin=b"", tty=False):
+    """The script's exit, stdout and stderr; stdin bytes, or a terminal (tty)."""
+    if tty:
+        import os
+        import pty
+        master, slave = pty.openpty()
+        try:
+            r = subprocess.run(["sh", str(SCRIPT), *args], stdin=slave, capture_output=True, timeout=10)
+        finally:
+            os.close(master)
+            os.close(slave)
+    else:
+        r = subprocess.run(["sh", str(SCRIPT), *args], input=stdin, capture_output=True, timeout=10)
+    return subprocess.CompletedProcess(r.args, r.returncode, r.stdout.decode(), r.stderr.decode())
+
+
+def email_file(data):
+    """A file of the email's bytes (deleted at exit)."""
+    f = tempfile.NamedTemporaryFile(delete=False)
+    f.write(data)
+    f.close()
+    FILES.append(f.name)
+    return f.name
+
+
+FILES = []
 
 
 def set_values(out):
@@ -38,7 +63,7 @@ def set_values(out):
 
 
 class Refused(unittest.TestCase):
-    def assertRefused(self, *args, stdin=""):
+    def assertRefused(self, *args, stdin=b""):
         r = restore(*args, stdin=stdin)
         self.assertEqual((r.returncode, r.stdout), (2, ""), (args, r.stderr))
         self.assertTrue(r.stderr.startswith("avatar-restore: "), r.stderr)
@@ -61,29 +86,60 @@ class Refused(unittest.TestCase):
         self.assertRefused("--uid", UID, "--id", ID)
         self.assertRefused("--uid", UID, "--id")
         self.assertRefused("--nope", "x")
-        self.assertRefused("--uid-of", "a@example.com", "--id", ID)
-        self.assertRefused("--email", "-", "--id", ID, "--base", BASE, stdin="")
-        self.assertRefused("--uid-of", "-", stdin="")
+        # the email only from a file: no --email, no --uid-of on the command line
+        self.assertRefused("--email", "a@example.com", "--id", ID, "--base", BASE)
+        self.assertRefused("--uid-of", "a@example.com")
+        self.assertRefused("--uid-of-file", "-", "--id", ID, stdin=b"a@example.com\n")
+        self.assertRefused("--uid-of-file", "/nonexistent/email")
+
+    def test_empty(self):
+        # an empty value never stands for one not given (the cross-check of both would go)
+        self.assertRefused("--uid", "", "--id", ID, "--base", BASE)
+        self.assertRefused("--uid", UID, "--email-file", "", "--id", ID, "--base", BASE)
+        self.assertRefused("--uid-of-file", "")
+        for data in [b"", b"\n", b"\r\n", b"   \n", b"   "]:
+            self.assertRefused("--uid", UID, "--email-file", "-", "--id", ID, "--base", BASE, stdin=data)
+            self.assertRefused("--uid-of-file", "-", stdin=data)
+            self.assertRefused("--uid-of-file", email_file(data))
+
+    def test_email_file_of_more(self):
+        # a second line (what a paste can carry), NUL and other control bytes, a second CR
+        for data in [b"a@example.com\necho ran\n", b"a@example.com\n\n", b"a\0b@example.com\n", b"a\x01b@example.com",
+                     b"a\tb@example.com", b"a@example.com\r\r\n", b"a@example.com\x7f", b"\x1b[2Ja@example.com"]:
+            self.assertRefused("--uid", UID, "--email-file", "-", "--id", ID, "--base", BASE, stdin=data)
+            self.assertRefused("--email-file", email_file(data), "--id", ID, "--base", BASE)
+            self.assertRefused("--uid-of-file", "-", stdin=data)
+
+    def test_terminal(self):
+        # "-" is a pipe or a redirect, never the terminal (a paste's later lines reach the shell)
+        for args in [("--uid-of-file", "-"), ("--email-file", "-", "--id", ID, "--base", BASE)]:
+            r = restore(*args, tty=True)
+            self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
+            self.assertIn("stdin is a terminal", r.stderr)
 
 
 class Taken(unittest.TestCase):
     def test_all_four_as_hex(self):
-        r = restore("--uid", UID.upper(), "--email", "A@Example.com", "--id", ID, "--base", BASE)
+        r = restore("--uid", UID.upper(), "--email-file", "-", "--id", ID, "--base", BASE, stdin=b"A@Example.com\n")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(set_values(r.stdout), {"uid": UID.upper(), "email": "A@Example.com", "id": ID, "base": BASE})
         self.assertEqual(r.stdout.split("\n", 1)[1], (REPAIR / "avatar-restore.sql").read_text())
 
-    def test_email_from_stdin(self):
-        # what a requester's address can hold: quotes, backslashes, a shell's $( and `, a space
-        for email in ["x\\'; SELECT 1; -- @example.com", "a'$(touch /tmp/ran)'`id`\"@example.com", " Bob@example.com"]:
-            for end in ["\n", "\r\n", ""]:
-                r = restore("--email", "-", "--id", ID, "--base", BASE, stdin=email + end)
-                self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual(set_values(r.stdout), {"uid": None, "email": email, "id": ID, "base": BASE})
+    def test_email_file(self):
+        # what a requester's address can hold: quotes, backslashes, a shell's $( and `, a space,
+        # non-ASCII; from a file and from stdin, its last newline (and a CR before it) dropped
+        for email in ["x\\'; SELECT 1; -- @example.com", "a'$(touch /tmp/ran)'`id`\"@example.com", " Bob@example.com", "j\u00f6rg@example.com"]:
+            for end in [b"\n", b"\r\n", b""]:
+                data = email.encode() + end
+                for r in [restore("--email-file", "-", "--id", ID, "--base", BASE, stdin=data),
+                          restore("--email-file", email_file(data), "--id", ID, "--base", BASE)]:
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(set_values(r.stdout), {"uid": None, "email": email, "id": ID, "base": BASE})
+                    self.assertNotIn(email, r.stdout + r.stderr)
 
     def test_uid_of(self):
         email = "o'neil\\'$(id)@example.com"
-        for r in [restore("--uid-of", email), restore("--uid-of", "-", stdin=email + "\n")]:
+        for r in [restore("--uid-of-file", email_file(email.encode())), restore("--uid-of-file", "-", stdin=email.encode() + b"\n")]:
             self.assertEqual(r.returncode, 0, r.stderr)
             line = r.stdout.strip()
             self.assertNotIn("'", re.sub(r"X'[0-9a-f]*'", "", line))
@@ -111,4 +167,7 @@ class Owners(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    import atexit
+    import os
+    atexit.register(lambda: [os.unlink(f) for f in FILES])
     unittest.main()
