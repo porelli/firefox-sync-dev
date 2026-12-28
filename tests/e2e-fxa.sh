@@ -1172,6 +1172,17 @@ exit 1" "avatar-owners.sh without binary log files: fails, saying why"
   # the undo of the docs
   echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${avatar_uid}');" | doc_sql
   check "$(echo "SELECT COUNT(*) FROM fxa_profile.avatar_selected WHERE avatarId = UNHEX('${avatar_id}');" | doc_sql)" 0 "the undo: the row deleted, its selection with it"
+  # avatar-restore.sql's own guard, past avatar-restore.sh (which refuses such a file): an email
+  # given (@email_given = 1) that comes out NULL or empty changes nothing, the uid alone is not
+  # enough. Empty: refused on both servers; Latin-1's é, not UTF-8: MySQL's CONVERT makes it
+  # NULL (refused), MariaDB's a ? (no such account). With the uid of the account and its
+  # deleted picture's id, so a restore that went ahead would put the row back
+  raw_restore() { { echo "SET @uid = '${avatar_uid}', @email = CONVERT(X'$1' USING utf8mb4), @email_given = 1, @id = '${avatar_id}', @base = '${FXA_PROFILE_URL}';"; cat "${CODE}/db/mysql/repair/avatar-restore.sql"; } | doc_sql; }
+  guard="nothing changed: the email given is empty or not UTF-8 (save its file as UTF-8)"
+  if [ "${FXA_DB}" = mysql ]; then latin1=${guard}; else latin1="nothing changed: no account with that email (verified)"; fi
+  check "$(raw_restore "")|$(raw_restore "6e6f626f6479e9406578616d706c652e6f7267")|$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | doc_sql)" \
+    "${guard}|${latin1}|0" \
+    "the restore with an email given that comes out empty or NULL (not UTF-8, past the script): nothing changed, not by the uid alone"
   # fxa_profile's tables and fxa.emails converted to a utf8mb4 collation of their own (against the
   # utf8mb3 deprecation warnings, or from a dump). On MySQL two utf8mb4 collations (the column's
   # and the server's default, 0900_ai_ci) can't be compared (ERROR 1267): the URLs are compared

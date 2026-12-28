@@ -50,6 +50,17 @@ def email_file(data):
 
 FILES = []
 
+# Default_Ignorable_Code_Point of Unicode's DerivedCoreProperties.txt (Python's unicodedata
+# doesn't have it): what renders as nothing. Its ranges, unassigned code points of them
+# included, are the same from Unicode 14 to 18 (as ICU's \p{Default_Ignorable_Code_Point} has
+# them); for a new version, compare its file with this list
+DEFAULT_IGNORABLE = [
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+    (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
+    (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+]
+
 
 def set_values(out):
     """The SET line's values, decoded from X'<hex>' (None for NULL); fails on any other quote."""
@@ -124,6 +135,19 @@ class Refused(unittest.TestCase):
                 self.assertEqual((r.returncode, r.stdout), (2, ""), (c, r.stderr))
                 self.assertIn("an invisible character", r.stderr)
 
+    def test_not_utf8(self):
+        # bytes that aren't well-formed UTF-8 (on MySQL CONVERT makes the email NULL, as if none
+        # had been given): Latin-1's é, a lone continuation byte, an overlong /, a surrogate,
+        # above U+10FFFF, a cut character, and a joiner between two lone bytes
+        for data in [b"nobody\xe9@example.org\n", b"a\x80b@example.com", b"a\xc0\xafb@example.com",
+                     b"a\xe0\x80\xafb@example.com", b"a\xed\xa0\x80b@example.com", b"a\xf4\x90\x80\x80b@example.com",
+                     b"a\xf5\x80\x80\x80b@example.com", b"a@example.com\xe2\x80", b"user@a\x80\xe2\x80\x8c\x80b.com\n"]:
+            for r in [restore("--uid", UID, "--email-file", "-", "--id", ID, "--base", BASE, stdin=data),
+                      restore("--email-file", email_file(data), "--id", ID, "--base", BASE),
+                      restore("--uid-of-file", "-", stdin=data)]:
+                self.assertEqual((r.returncode, r.stdout), (2, ""), (data, r.stderr))
+                self.assertIn("not UTF-8", r.stderr)
+
     def test_joiner_misplaced(self):
         # the zero-width non-joiner and joiner pass only in the domain, between two non-ASCII
         # characters (Taken.test_idn): in the local part, next to ASCII, at the start or end of
@@ -139,8 +163,9 @@ class Refused(unittest.TestCase):
                 self.assertIn("zero-width non-joiner or joiner", r.stderr)
 
     def test_invisible_table(self):
-        # the script's table of invisible characters is Unicode's Cf, Zs, Zl, Zp and C1 (Cc),
-        # and nothing else assigned (this Python's Unicode version), but the zero-width
+        # the script's table of invisible characters is Unicode's Cf, Zs, Zl, Zp and C1 (Cc)
+        # (this Python's Unicode version) and Default_Ignorable_Code_Point (DEFAULT_IGNORABLE,
+        # unassigned code points of it included), and nothing else, but the zero-width
         # non-joiner and joiner, which an internationalised domain can hold (their place is
         # checked apart: test_joiner_misplaced)
         allowed = {0x200C, 0x200D}
@@ -152,10 +177,11 @@ class Refused(unittest.TestCase):
             if 0xD800 <= cp <= 0xDFFF:
                 continue
             cat = unicodedata.category(chr(cp))
-            if cat == "Cn":
+            ignorable = any(a <= cp <= b for a, b in DEFAULT_IGNORABLE)
+            if cat == "Cn" and not ignorable:
                 continue
             got = bool(rx.search(" " + " ".join("%02x" % b for b in chr(cp).encode()) + "  "))
-            if got != (cat in ("Cf", "Zs", "Zl", "Zp", "Cc") and cp not in allowed):
+            if got != ((cat in ("Cf", "Zs", "Zl", "Zp", "Cc") or ignorable) and cp not in allowed):
                 wrong.append(f"U+{cp:04X} {cat}")
         self.assertEqual(wrong, [], f"Unicode {unicodedata.unidata_version}")
 
@@ -216,6 +242,10 @@ class Taken(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(set_values(r.stdout), {"uid": UID.upper(), "email": "A@Example.com", "id": ID, "base": BASE})
         self.assertEqual(r.stdout.split("\n", 1)[1], (REPAIR / "avatar-restore.sql").read_text())
+        # @email_given: 1 with an email (the SQL then refuses one that comes out NULL), else 0
+        self.assertIn(", @email_given = 1, ", r.stdout.splitlines()[0])
+        r = restore("--uid", UID, "--id", ID, "--base", BASE)
+        self.assertIn("@email = NULL, @email_given = 0, ", r.stdout.splitlines()[0])
 
     def test_email_file(self):
         # what a requester's address can hold: quotes, backslashes, a shell's $( and `, a space,

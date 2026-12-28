@@ -11,6 +11,9 @@
 --   @uid    the account's uid, 32 hex characters, as avatar-owners.sh lists it; or NULL
 --   @email  one of the account's verified emails (its primary, or a verified secondary one); or
 --           NULL. With @uid as well, both must be the same account's
+--   @email_given  1 when an email was given (avatar-restore.sh sets it): then an @email that
+--           comes out NULL or empty changes nothing (on MySQL, CONVERT(... USING utf8mb4) of
+--           bytes that aren't UTF-8 is NULL), rather than going ahead on @uid alone
 --   @id     the picture's id, 32 hex characters: the name of its file in the profile images,
 --           which must be there (the SQL can't see that volume)
 --   @base   FXA_PROFILE_URL, e.g. https://profile.example.com: the one the profile server has
@@ -26,6 +29,7 @@
 -- (its selection goes with it; the next profile load gives the letter avatar).
 
 SET @email = NULLIF(LOWER(TRIM(@email)), '');
+SET @email_bad = COALESCE(@email_given, 0) = 1 AND @email IS NULL;
 SET @uid = NULLIF(LOWER(TRIM(@uid)), '');
 SET @id = LOWER(TRIM(@id));
 SET @base = TRIM(TRAILING '/' FROM TRIM(@base));
@@ -37,6 +41,7 @@ SET @base = TRIM(TRAILING '/' FROM TRIM(@base));
 SET @by_email = (SELECT uid FROM fxa.emails WHERE normalizedEmail = CONVERT(@email USING utf8mb4) COLLATE utf8mb4_bin AND isVerified = 1);
 SET @by_uid = (SELECT uid FROM fxa.accounts WHERE @uid REGEXP '^[0-9a-f]{32}$' AND uid = UNHEX(@uid));
 SET @acct = CASE
+  WHEN @email_bad THEN NULL
   WHEN @uid IS NOT NULL AND @email IS NOT NULL THEN IF(@by_uid = @by_email, @by_uid, NULL)
   ELSE COALESCE(@by_uid, @by_email) END;
 SET @who = COALESCE(@email, 'the account');
@@ -81,6 +86,7 @@ SET @selected = ROW_COUNT();
 
 SET @tail = CONCAT(' for ', @who, ', uid ', LOWER(HEX(@acct)), ': now drop the profile cache of that uid');
 SELECT CASE
+  WHEN @email_bad THEN 'nothing changed: the email given is empty or not UTF-8 (save its file as UTF-8)'
   WHEN @uid IS NULL AND @email IS NULL THEN 'nothing changed: set @uid or @email'
   WHEN @uid IS NOT NULL AND @by_uid IS NULL THEN 'nothing changed: no account with that uid'
   WHEN @email IS NOT NULL AND @by_email IS NULL THEN 'nothing changed: no account with that email (verified)'
