@@ -1683,10 +1683,10 @@ PY
   [[ "${got}" == "200 $([[ "${avatar_fix}" == 1 ]] && echo "${avatar_url}" || echo "https://profile.fxa.test/v1/avatar/${alice:0:1}")" ]] \
     || fail "alice's profile with FXA_AVATAR_FIX=${avatar_fix}: ${got}"
   avatar_sql() { kubectl exec -i "${DB_POD}" -- sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
-  # avatar_restore <uid> <id>: the docs' step 3, avatar-restore.sh into the client; its refusals
-  # in the output too (a refusal or an SQL error is output to compare, not an exit of set -e)
+  # avatar_restore <uid> <id>: the docs' step 3, avatar-restore.sh into the client, its result
+  # line; its refusals in the output too (a refusal or an SQL error is output to compare, not an exit of set -e)
   avatar_restore() {
-    { sh "${REPO_ROOT}/db/mysql/repair/avatar-restore.sh" --uid "$1" --id "$2" --base "${BASE:-https://profile.fxa.test}" | avatar_sql; } 2>&1 || true
+    { sh "${REPO_ROOT}/db/mysql/repair/avatar-restore.sh" --uid "$1" --id "$2" --base "${BASE:-https://profile.fxa.test}" | avatar_sql | head -n 1; } 2>&1 || true
   }
   local alice_uid other_uid
   alice_uid=$(echo "SELECT LOWER(HEX(uid)) FROM fxa.accounts WHERE normalizedEmail = '${alice}';" | avatar_sql)
@@ -1698,7 +1698,7 @@ PY
     binlogs=$(mktemp -d)
     kubectl exec "${DB_POD}" -- sh -c 'cd /var/lib/mysql && tar -c binlog.[0-9]*' | tar -x -C "${binlogs}"
     [[ "$(kubectl exec "${DB_POD}" -- sh -c 'du -ch /var/lib/mysql/binlog.[0-9]* | tail -n 1')" == *total ]] || fail "du of the binary log in ${DB_POD}, as the docs check its size"
-    got=$(docker run --rm -v "${binlogs}:/binlogs:ro" -v "${REPO_ROOT}/db/mysql/repair:/repair:ro" --entrypoint sh docker.io/library/mariadb:lts /repair/avatar-owners.sh /binlogs 2>&1)
+    got=$(docker run --rm -v "${binlogs}:/binlogs:ro" -v "${REPO_ROOT}/db/mysql/repair:/repair:ro" --security-opt label=disable --entrypoint sh docker.io/library/mariadb:lts /repair/avatar-owners.sh /binlogs 2>&1)
     rm -rf "${binlogs}"
     grep -qx "${avatar_id} ${alice_uid}" <<< "${got}" || fail "the binary log copied out of ${DB_POD}: no '${avatar_id} ${alice_uid}' in ${got}"
   fi
@@ -1708,7 +1708,10 @@ PY
   got="$(avatar_restore "$(printf '0%.0s' $(seq 31))1" "${avatar_id}")|$(avatar_restore "${alice_uid}" 0123)|$(BASE=https://accounts.fxa.test avatar_restore "${alice_uid}" "${avatar_id}")"
   [[ "${got}" == "nothing changed: no account with that uid|avatar-restore: --id: 32 hex characters, the name of the picture's file, not 0123|nothing changed: no avatar is stored under that @base, set it to FXA_PROFILE_URL" ]] \
     || fail "the restore, unknown uid, short id and wrong @base: ${got}"
-  local first="put back and selected ${avatar_url} for uid ${alice_uid}: now drop the profile cache of that uid"
+  local prev_sel was="none selected before"
+  prev_sel=$(echo "SELECT LOWER(HEX(avatarId)) FROM fxa_profile.avatar_selected WHERE userId = UNHEX('${alice_uid}');" | avatar_sql)
+  [[ -z "${prev_sel}" ]] || was="selected before: ${prev_sel}"
+  local first="put back and selected ${avatar_url} for uid ${alice_uid} (${was}): now drop the profile cache of that uid"
   [[ "${avatar_fix}" == 1 ]] && first="nothing changed: ${avatar_url} for uid ${alice_uid} is already selected"
   got="$(avatar_restore "${alice_uid}" "${avatar_id}")|$(avatar_restore "${alice_uid}" "${avatar_id}")"
   [[ "${got}" == "${first}|nothing changed: ${avatar_url} for uid ${alice_uid} is already selected" ]] || fail "the restore for alice, twice: ${got}"

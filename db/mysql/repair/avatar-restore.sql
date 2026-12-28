@@ -8,10 +8,9 @@
 --   @base  FXA_PROFILE_URL, under which the profile server stored its avatars
 -- It changes nothing unless the account exists, avatars are stored under @base, and the id is
 -- free or already this account's upload; never another account's picture or a letter avatar.
--- It selects the picture, replacing the account's avatar, and its last line says what it did.
--- Run again, it changes nothing more.
--- Undo: DELETE FROM fxa_profile.avatars WHERE id = UNHEX('<id>') AND userId = UNHEX('<uid>');
--- (its selection goes with it; the next profile load gives the letter avatar).
+-- It selects the picture, replacing the account's avatar. It prints what it did and the avatar
+-- selected before, and when it changed something, the SQL that undoes it. Run again, it
+-- changes nothing more.
 
 SET @uid = LOWER(TRIM(@uid));
 SET @id = LOWER(TRIM(@id));
@@ -19,14 +18,14 @@ SET @base = TRIM(TRAILING '/' FROM TRIM(@base));
 SET @acct = (SELECT uid FROM fxa.accounts WHERE @uid REGEXP '^[0-9a-f]{32}$' AND uid = UNHEX(@uid));
 SET @bid = IF(@id REGEXP '^[0-9a-f]{32}$', UNHEX(@id), NULL);
 -- @base must be where stored avatars are: a letter avatar (<base>/v1/avatar/<letter>) or an
--- upload (<base>/img/a/<id>), compared without case; the URL written then takes their case.
--- The URLs are compared in utf8mb4_bin: the column may have any collation (utf8mb3 upstream, a
--- utf8mb4 one after a conversion), and two different utf8mb4 collations can't be compared
--- (ERROR 1267)
+-- upload (<base>/img/a/<id>), compared without case (LOWER); the URL written then takes their
+-- case. Both sides are converted to utf8mb4, so they compare in its default collation: the
+-- column may have any (utf8mb3 upstream, another utf8mb4 one after a conversion), and on MySQL
+-- two different utf8mb4 collations can't be compared (ERROR 1267)
 SET @stored = (SELECT CONVERT(LEFT(url, CHAR_LENGTH(@base)) USING utf8mb4) FROM fxa_profile.avatars
   WHERE @base REGEXP '^https?://[^/]+'
-    AND (LOWER(CONVERT(LEFT(url, CHAR_LENGTH(@base) + 11) USING utf8mb4)) COLLATE utf8mb4_bin = LOWER(CONCAT(@base, '/v1/avatar/'))
-      OR LOWER(CONVERT(LEFT(url, CHAR_LENGTH(@base) + 7) USING utf8mb4)) COLLATE utf8mb4_bin = LOWER(CONCAT(@base, '/img/a/')))
+    AND (LOWER(CONVERT(LEFT(url, CHAR_LENGTH(@base) + 11) USING utf8mb4)) = LOWER(CONCAT(@base, '/v1/avatar/'))
+      OR LOWER(CONVERT(LEFT(url, CHAR_LENGTH(@base) + 7) USING utf8mb4)) = LOWER(CONCAT(@base, '/img/a/')))
   LIMIT 1);
 SET @base_ok = @stored IS NOT NULL;
 SET @url = CONCAT(COALESCE(@stored, @base), '/img/a/', @id);
@@ -35,6 +34,8 @@ SET @go = @acct IS NOT NULL AND @bid IS NOT NULL AND @base_ok;
 SET @row_url = (SELECT CONVERT(url USING utf8mb4) FROM fxa_profile.avatars WHERE id = @bid AND userId = @acct);
 SET @row_other = EXISTS (SELECT 1 FROM fxa_profile.avatars WHERE id = @bid AND userId <> @acct);
 SET @upload = @row_url IS NULL OR @row_url LIKE '%/img/a/%';
+-- the avatar the account has selected now
+SET @prev = (SELECT avatarId FROM fxa_profile.avatar_selected WHERE userId = @acct);
 
 -- the row, for a free id
 INSERT INTO fxa_profile.avatars (id, url, userId, providerId)
@@ -49,7 +50,18 @@ INSERT INTO fxa_profile.avatar_selected (userId, avatarId)
   ON DUPLICATE KEY UPDATE avatarId = VALUES(avatarId);
 SET @selected = ROW_COUNT();
 
-SET @shown = CONCAT(COALESCE(@row_url, @url), ' for uid ', @uid);
+SET @shown = CONCAT(COALESCE(@row_url, @url), ' for uid ', @uid, ' (',
+  IF(@prev IS NULL, 'none selected before', CONCAT('selected before: ', LOWER(HEX(@prev)))), ')');
+-- the undo: the row deleted if it was put back (its selection goes with it), the selection
+-- before put back
+SET @put_prev = IF(@prev IS NULL, CONCAT('DELETE FROM fxa_profile.avatar_selected WHERE userId = UNHEX(''', @uid, ''');'),
+  CONCAT('INSERT INTO fxa_profile.avatar_selected (userId, avatarId) VALUES (UNHEX(''', @uid, '''), UNHEX(''',
+    LOWER(HEX(@prev)), ''')) ON DUPLICATE KEY UPDATE avatarId = VALUES(avatarId);'));
+SET @undo = CASE
+  WHEN @inserted > 0 THEN CONCAT('DELETE FROM fxa_profile.avatars WHERE id = UNHEX(''', @id, ''') AND userId = UNHEX(''', @uid, ''');',
+    IF(@prev IS NULL, '', CONCAT(' ', @put_prev)))
+  WHEN @selected > 0 THEN @put_prev
+END;
 SELECT CASE
   WHEN @acct IS NULL THEN 'nothing changed: no account with that uid'
   WHEN @bid IS NULL THEN 'nothing changed: the id is not 32 hex characters'
@@ -58,5 +70,6 @@ SELECT CASE
   WHEN NOT @upload THEN 'nothing changed: that id is not an uploaded picture of this account (a letter avatar, or another provider''s)'
   WHEN @inserted > 0 THEN CONCAT('put back and selected ', @shown, ': now drop the profile cache of that uid')
   WHEN @selected > 0 THEN CONCAT('selected ', @shown, ': now drop the profile cache of that uid')
-  ELSE CONCAT('nothing changed: ', @shown, ' is already selected')
+  ELSE CONCAT('nothing changed: ', COALESCE(@row_url, @url), ' for uid ', @uid, ' is already selected')
 END AS result;
+SELECT @undo AS `undo` FROM DUAL WHERE @undo IS NOT NULL;

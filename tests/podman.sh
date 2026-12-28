@@ -1590,7 +1590,7 @@ if [ -z "${SKIP_FXA:-}" ]; then
   check "${got}" "|nothing changed: no account with that uid" "avatar-restore.sh --emails and the restore through podman exec -i firefox-sync-fxa-db (quadlets, ${FXA_DB}): a uid of no account, no email and nothing changed"
   q_id=$(printf 'ef%.0s' $(seq 16)) q_uid=$(printf '12%.0s' $(seq 15))00
   echo "INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('${q_id}'), 'https://profile.fxa.invalid/img/a/${q_id}', UNHEX('${q_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa'; DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${q_id}');" | q_sql
-  got=$(podman run --rm --volumes-from firefox-sync-fxa-db:ro -v "$PWD/db/mysql/repair:/repair:ro" --entrypoint sh docker.io/library/mariadb:lts /repair/avatar-owners.sh 2>&1; echo "exit $?")
+  got=$(podman run --rm --volumes-from firefox-sync-fxa-db:ro -v "$PWD/db/mysql/repair:/repair:ro" --security-opt label=disable --entrypoint sh docker.io/library/mariadb:lts /repair/avatar-owners.sh 2>&1; echo "exit $?")
   if [ "${FXA_DB}" = mysql ]; then
     check "$(grep -cx "${q_id} ${q_uid}" <<< "${got}") $(tail -n 1 <<< "${got}")" "1 exit 0" \
       "avatar-owners.sh through podman run --volumes-from firefox-sync-fxa-db:ro: the row deleted here, its uid's last 0x00 byte included (quadlets)" || echo "${got}"
