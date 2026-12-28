@@ -85,6 +85,7 @@ Today:
 |---|---|---|
 | [mozilla/fxa#21494](https://github.com/mozilla/fxa/pull/21494) | `fxa-mono` | the accounts' migrations on MariaDB 12, see [MariaDB 12](../accounts.md#mariadb-12) |
 | [mozilla/fxa#21731](https://github.com/mozilla/fxa/pull/21731) | `fxa-mono` | with mysql2, `fxa-migrations` exited without an error when the database refused its user (a wrong `FXA_MYSQL_PASSWORD`), instead of stopping at once with `Access denied`, see [Troubleshooting](../troubleshooting.md#self-hosted-accounts) |
+| [mozilla/fxa#22129](https://github.com/mozilla/fxa/pull/22129) | `fxa-mono` | an uploaded profile picture went back to the letter avatar a few seconds later and its row was deleted (#31), see [Profile pictures](../accounts.md#profile-pictures) |
 
 Each image lists what was applied in its label `org.firefox-sync.upstream-patches`:
 

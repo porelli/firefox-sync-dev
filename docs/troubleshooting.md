@@ -70,13 +70,13 @@ With compose, in a compose file of your own added at the end of `COMPOSE_FILE` i
 
 Accounts images without the fix (Mozilla's releases up to v1.350.0 at least, and ours before it) take every avatar under `FXA_PROFILE_URL` for a letter avatar, and so the uploaded pictures of `FXA_PROFILE_URL/img/` too ([Profile pictures](accounts.md#profile-pictures)). On the next profile load the profile server selects a letter avatar instead and deletes the picture's row from the `fxa_profile` database. The picture's files stay in the profile images volume.
 
-The fix is in our accounts images that carry mozilla/fxa#<number>, the upstream fix that [upstream-patches.yml](reference/images.md#upstream-patches) applies. Our images list it in their label, as `mozilla/fxa#<number>@…`. This reads the label of the image the profile server runs:
+The fix is in our accounts images that carry [mozilla/fxa#22129](https://github.com/mozilla/fxa/pull/22129), the upstream fix that [upstream-patches.yml](reference/images.md#upstream-patches) applies. Our images list it in their label, as `mozilla/fxa#22129@…`. This reads the label of the image the profile server runs:
 
 ```bash
 docker image inspect -f '{{index .Config.Labels "org.firefox-sync.upstream-patches"}}' "$(docker inspect -f '{{.Image}}' "$(docker compose ps -q fxa-profile)")"
 ```
 
-Mozilla's own images have no label: they have the fix from the release that [config/fxa/fixed-in](/config/fxa/fixed-in) names for mozilla/fxa#<number>, once Mozilla has released it.
+Mozilla's own images have no label: they have the fix from the release that [config/fxa/fixed-in](/config/fxa/fixed-in) names for mozilla/fxa#22129, once Mozilla has released it.
 
 On an image with the fix, the simplest way back is to upload the picture again. To give an account back the picture it had instead, put its row back as below. Don't do it on an image without the fix: the next profile load deletes the row again.
 

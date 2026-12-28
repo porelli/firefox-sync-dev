@@ -27,10 +27,10 @@ fxa_registry_fixed() {
 }
 # the tag of an image name (none for a digest)
 fxa_image_tag() { case "${1##*/}" in *@*) ;; *:*) printf '%s' "${1##*:}" ;; esac; }
-# The upstream fix that keeps an uploaded profile picture (issue #31, the commented-out entry
-# fxa-profile-monogram-prefix of upstream-patches.yml): its pull request once it is pinned there,
-# e.g. mozilla/fxa#12345. Empty: no accounts image has it.
-FXA_AVATAR_FIX_PR=
+# The upstream fix that keeps an uploaded profile picture (issue #31, the entry
+# fxa-profile-monogram-prefix of upstream-patches.yml): its pull request, pinned there. Empty: no
+# accounts image has it.
+FXA_AVATAR_FIX_PR=mozilla/fxa#22129
 # fxa_avatar_fix <image> [docker|podman]: prints 1 if the accounts image keeps an uploaded
 # profile picture, else 0 (test_fxa_flow.py's FXA_AVATAR_FIX). FXA_AVATAR_FIX set (0 or 1): that
 # value, for an image whose labels don't say it (one patched by hand); any other value fails
