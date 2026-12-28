@@ -29,7 +29,8 @@ Usage: python3 -I tests/check_docs_coverage.py [--root DIR]
   its number where the docs name it (CHANGELOG.md's lines of (#31),
   docs/accounts.md#profile-pictures,
   docs/troubleshooting.md#a-profile-picture-goes-back-to-the-letter-avatar), each
-  numbered mozilla/fxa pull request there is pinned: an uncommented entry of upstream-patches.yml (repo
+  numbered mozilla/fxa pull request there (mozilla/fxa#N, or a github.com/mozilla/fxa/pull/N
+  link) is pinned: an uncommented entry of upstream-patches.yml (repo
   mozilla/fxa, pr N) or a line of config/fxa/fixed-in, and it is tests/fxa_fix.sh's
   FXA_AVATAR_FIX_PR (else the tests expect the bug and the CHANGELOG says the images have it).
 
@@ -55,7 +56,7 @@ VALUES = "charts/firefox-sync/values.yaml"
 # where the docs name the upstream pull request of issue #31's fix (check_avatar_fix)
 AVATAR_FIX_DOCS = [("docs/accounts.md", "profile-pictures"),
                    ("docs/troubleshooting.md", "a-profile-picture-goes-back-to-the-letter-avatar")]
-FXA_PR = re.compile(r"(?<![\w/.-])mozilla/fxa#(\d+)")
+FXA_PR = re.compile(r"(?<![\w/.-])mozilla/fxa#(\d+)|github\.com/mozilla/fxa/pull/(\d+)")
 MONITORING = "docs/admin/monitoring.md"
 ALERTS = "docs/admin/alerts.md"
 
@@ -322,10 +323,10 @@ class Coverage:
         cited = []
         for n, line in enumerate((self.read("CHANGELOG.md") or "").splitlines(), 1):
             if "(#31)" in line:
-                cited += [("CHANGELOG.md", n, m.group(1)) for m in FXA_PR.finditer(line)]
+                cited += [("CHANGELOG.md", n, m.group(1) or m.group(2)) for m in FXA_PR.finditer(line)]
         for page, anchor in AVATAR_FIX_DOCS:
             for n, line in section(self.read(page) or "", anchor, numbered=True) or []:
-                cited += [(page, n, m.group(1)) for m in FXA_PR.finditer(line)]
+                cited += [(page, n, m.group(1) or m.group(2)) for m in FXA_PR.finditer(line)]
         if not cited:
             return
         # the uncommented entries of the manifest: their repo and pr
@@ -344,7 +345,7 @@ class Coverage:
                 pinned.add(m.group(1))
         m = re.search(r"^FXA_AVATAR_FIX_PR=(\S*)", self.read("tests/fxa_fix.sh") or "", re.M)
         fix_pr = m.group(1) if m else ""
-        for page, n, pr in cited:
+        for page, n, pr in sorted(set(cited), key=cited.index):
             if pr not in pinned:
                 self.error(page, n, f"mozilla/fxa#{pr}, the fix of #31: no uncommented entry of "
                            "upstream-patches.yml for it (repo mozilla/fxa, pr) nor a line of config/fxa/fixed-in")

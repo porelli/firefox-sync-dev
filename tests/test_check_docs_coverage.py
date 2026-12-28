@@ -176,6 +176,12 @@ class Admin(unittest.TestCase):
         errors = run(dict(docs, **{"upstream-patches.yml": entry, "tests/fxa_fix.sh": "FXA_AVATAR_FIX_PR=\n"}), "check_avatar_fix")
         self.assertEqual(len(errors), 3, errors)
         self.assertIn("FXA_AVATAR_FIX_PR=", errors[0])
+        # a number only in a link's URL counts too; a link and its text, once
+        linked = dict(docs, **{"docs/accounts.md": "## Profile pictures\n[the fix](https://github.com/mozilla/fxa/pull/123)\n",
+                                "docs/troubleshooting.md": "## A profile picture goes back to the letter avatar\n"
+                                "[mozilla/fxa#123](https://github.com/mozilla/fxa/pull/123)\n"})
+        errors = run(dict(linked, **{"tests/fxa_fix.sh": fix}), "check_avatar_fix")
+        self.assertEqual([e.split(": ")[0] for e in errors], ["CHANGELOG.md:2", "docs/accounts.md:2", "docs/troubleshooting.md:2"])
         # not numbered yet (the placeholder check's case), or another pull request's entry: nothing here
         self.assertEqual(run({"CHANGELOG.md": "- the picture stays (#31), mozilla/fxa#<number>\n"}, "check_avatar_fix"), [])
         errors = run(dict(docs, **{"upstream-patches.yml": entry.replace("pr: 123", "pr: 124"), "tests/fxa_fix.sh": fix}),

@@ -170,4 +170,5 @@
 #   when_released: >-
 #     Add the line "mozilla/fxa#<number> <that release>" to config/fxa/fixed-in, and in
 #     docs/accounts.md#profile-pictures and docs/troubleshooting.md name that release
-#     where they say "Mozilla's releases up to v1.350.0 at least".
+#     where they say "Mozilla's releases up to v1.350.0 at least". Remove check_avatar_fix
+#     (tests/check_docs_coverage.py) and its test.
