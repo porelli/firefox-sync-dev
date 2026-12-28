@@ -112,18 +112,38 @@ class Refused(unittest.TestCase):
             self.assertRefused("--uid-of-file", "-", stdin=data)
 
     def test_invisible(self):
-        # a BOM (Notepad), a no-break or zero-width space (copied from a web page or a mail), a
-        # soft hyphen, a direction mark, a tag: refused, each with the message; letters of
-        # other scripts, an en dash: taken
-        for c in ["\ufeff", "\u00a0", "\u200b", "\u200d", "\u00ad", "\u200f", "\u2028", "\u3000", "\U000e0041", "\u0085"]:
-            for data in [(c + "a@example.com").encode(), ("a" + c + "@example.com\n").encode()]:
+        # a no-break or zero-width space (copied from a web page or a mail), a soft hyphen, a
+        # direction mark, a tag, a BOM but one at the start: refused, each with the message, at
+        # the start and inside; letters of other scripts, an en dash, the zero-width non-joiner
+        # and joiner, one BOM at the start: taken (Taken)
+        for c in ["\ufeff", "\u00a0", "\u200b", "\u00ad", "\u200f", "\u2028", "\u3000", "\U000e0041", "\u0085"]:
+            start = "\ufeff" + c if c == "\ufeff" else c
+            for data in [(start + "a@example.com").encode(), ("a" + c + "@example.com\n").encode(),
+                         ("a@example.com" + c + "\n").encode()]:
                 r = restore("--uid-of-file", "-", stdin=data)
                 self.assertEqual((r.returncode, r.stdout), (2, ""), (c, r.stderr))
                 self.assertIn("an invisible character", r.stderr)
 
+    def test_joiner_misplaced(self):
+        # the zero-width non-joiner and joiner pass only in the domain, between two non-ASCII
+        # characters (Taken.test_idn): in the local part, next to ASCII, at the start or end of
+        # the domain, two in a row, or without an @, they'd make an address look like another
+        for email in ["us\u200der@example.com", "user\u200c@example.com", "user@exa\u200dmple.com",
+                      "user@example.com\u200d", "user@\u200c\u0645\u06cc.ir", "user@\u0645\u06cc\u200c.ir",
+                      "user@\u0645\u06cc\u200c", "user@\u0645\u06cc\u200c\u200c\u062e.ir",
+                      "a\u200c@b@\u0645\u06cc\u200c\u062e.ir", "user\u200d"]:
+            data = email.encode() + b"\n"
+            for r in [restore("--uid-of-file", "-", stdin=data),
+                      restore("--email-file", email_file(data), "--id", ID, "--base", BASE)]:
+                self.assertEqual((r.returncode, r.stdout), (2, ""), (email, r.stderr))
+                self.assertIn("zero-width non-joiner or joiner", r.stderr)
+
     def test_invisible_table(self):
         # the script's table of invisible characters is Unicode's Cf, Zs, Zl, Zp and C1 (Cc),
-        # and nothing else assigned (this Python's Unicode version)
+        # and nothing else assigned (this Python's Unicode version), but the zero-width
+        # non-joiner and joiner, which an internationalised domain can hold (their place is
+        # checked apart: test_joiner_misplaced)
+        allowed = {0x200C, 0x200D}
         import unicodedata
         table = re.search(r"^invisible='(.*)'$", SCRIPT.read_text(), re.M).group(1)
         rx = re.compile(table)
@@ -135,7 +155,7 @@ class Refused(unittest.TestCase):
             if cat == "Cn":
                 continue
             got = bool(rx.search(" " + " ".join("%02x" % b for b in chr(cp).encode()) + "  "))
-            if got != (cat in ("Cf", "Zs", "Zl", "Zp", "Cc")):
+            if got != (cat in ("Cf", "Zs", "Zl", "Zp", "Cc") and cp not in allowed):
                 wrong.append(f"U+{cp:04X} {cat}")
         self.assertEqual(wrong, [], f"Unicode {unicodedata.unidata_version}")
 
@@ -158,12 +178,29 @@ class Refused(unittest.TestCase):
         self.assertRefused("--uid-of-file", "-", "--uid-of-file", "-", stdin=b"a@example.com\n")
 
     def test_locale(self):
-        # the checks are on bytes: in a UTF-8 locale bash's [a-f] can match an á
+        # the checks are on bytes: in a UTF-8 locale bash's [a-f] can match an á. Bash 5 has
+        # globasciiranges on by default, which hides it: the script runs with it off (+O), in
+        # the first locale where [a-f] then matches an á, so without the script's LC_ALL=C
+        # this fails on bash 5 too
         import shutil
-        if shutil.which("bash"):
-            r = subprocess.run(["bash", str(SCRIPT), "--uid", "\u00e1" * 32, "--id", ID, "--base", BASE],
-                               capture_output=True, env={"LC_ALL": "en_US.UTF-8", "PATH": "/usr/bin:/bin"})
-            self.assertEqual((r.returncode, r.stdout), (2, b""), r.stderr)
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("no bash")
+        # (bash < 4.3 has no such option, and its ranges are the locale's anyway)
+        opts = ["+O", "globasciiranges"]
+        if subprocess.run([bash, *opts, "-c", "true"], capture_output=True).stderr:
+            opts = []
+        for loc in ("en_US.UTF-8", "C.UTF-8"):
+            env = {"LC_ALL": loc, "PATH": "/usr/bin:/bin"}
+            probe = subprocess.run([bash, *opts, "-c", "case \u00e1 in [a-f]) echo match ;; esac"],
+                                   capture_output=True, text=True, env=env)
+            if probe.stdout.strip() == "match":
+                break
+        else:
+            self.skipTest("no locale where bash's [a-f] matches an \u00e1")
+        r = subprocess.run([bash, *opts, str(SCRIPT), "--uid", "\u00e1" * 32, "--id", ID, "--base", BASE],
+                           capture_output=True, env=env)
+        self.assertEqual((r.returncode, r.stdout), (2, b""), r.stderr)
 
     def test_terminal(self):
         # "-" is a pipe or a redirect, never the terminal (a paste's later lines reach the shell)
@@ -192,6 +229,30 @@ class Taken(unittest.TestCase):
                     self.assertEqual(r.returncode, 0, r.stderr)
                     self.assertEqual(set_values(r.stdout), {"uid": None, "email": email, "id": ID, "base": BASE})
                     self.assertNotIn(email, r.stdout + r.stderr)
+
+    def test_idn(self):
+        # an internationalised domain whose labels hold a zero-width non-joiner (Persian) or
+        # joiner (Devanagari) between two of its letters, as typed: the bytes reach the SQL
+        # unchanged
+        for email in ["user@\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645.ir", "user@\u0915\u094d\u200d\u0937.example"]:
+            data = email.encode() + b"\n"
+            for r in [restore("--email-file", "-", "--id", ID, "--base", BASE, stdin=data),
+                      restore("--email-file", email_file(data), "--id", ID, "--base", BASE)]:
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(set_values(r.stdout), {"uid": None, "email": email, "id": ID, "base": BASE})
+            self.assertEqual(restore("--uid-of-file", "-", stdin=data).returncode, 0)
+
+    def test_bom(self):
+        # one BOM at the start, which an editor saving "UTF-8 with BOM" puts back on every
+        # save: dropped
+        for data in [b"\xef\xbb\xbfa@example.com\n", b"\xef\xbb\xbfa@example.com\r\n"]:
+            for r in [restore("--email-file", "-", "--id", ID, "--base", BASE, stdin=data),
+                      restore("--email-file", email_file(data), "--id", ID, "--base", BASE)]:
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(set_values(r.stdout), {"uid": None, "email": "a@example.com", "id": ID, "base": BASE})
+        r = restore("--uid-of-file", "-", stdin=b"\xef\xbb\xbf\n")
+        self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
+        self.assertIn("an empty line", r.stderr)
 
     def test_uid_of(self):
         email = "o'neil\\'$(id)@example.com"

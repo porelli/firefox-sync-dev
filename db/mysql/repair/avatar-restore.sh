@@ -7,9 +7,12 @@
 #   avatar-restore.sh --uid-of-file FILE | <client>   the uid of a verified email, nothing changed
 # FILE holds the email: one line, not empty, at most 1 KiB, no control characters and no
 # invisible ones (a BOM, a no-break or zero-width space, a direction mark: Unicode's Cf, Zs but
-# the ASCII space, Zl, Zp), its last newline (and a CR before it) dropped; letters of any script
-# pass as they are. An address from someone's message goes into it with an editor, so it
-# never passes through a shell, where a ' in it would end a quoted argument and a $( or ` after
+# the ASCII space, Zl, Zp), its last newline (and a CR before it) and one BOM at its start (an
+# editor's "UTF-8 with BOM") dropped; letters of any script pass as they are. The zero-width
+# non-joiner and joiner (U+200C, U+200D), which a domain name can hold (Persian, the Indic
+# scripts), pass only after the last @ and between two non-ASCII characters: elsewhere they
+# would make an address look like another one. An address from someone's message goes into
+# it with an editor, so it never passes through a shell, where a ' in it would end a quoted argument and a $( or ` after
 # it would run; nor through a terminal prompt, where the lines of a paste after the first would
 # reach the shell. FILE "-": stdin, only when it is not a terminal (a pipe, a redirect).
 # UID and ID are checked here (32 hex characters), BASE too (http:// or https://, one line). All
@@ -27,12 +30,23 @@ nl='
 '
 hexof() { od -An -v -tx1 | tr -d ' \n'; }
 # the UTF-8 of Unicode's invisible characters, as the bytes of hexof split by spaces: C1
-# controls, Cf (format: soft hyphen, BOM, zero-width, direction marks, tags...), Zs but the
-# ASCII space (no-break, en, em, thin... spaces), Zl, Zp
-invisible=' c2 ([89][0-9a-f]|a0|ad) | d8 (8[0-5]|9c) | db 9d | dc 8f | e0 a2 9[01] | e0 a3 a2 | e1 9a 80 | e1 a0 8e | e2 80 (8[0-9a-f]|a[89a-f]) | e2 81 (9f|a[0-9a-f]) | e3 80 80 | ef bb bf | ef bf b[9ab] | f0 91 82 bd | f0 91 83 8d | f0 93 90 b[0-9a-f] | f0 9b b2 a[0-3] | f0 9d 85 (b[3-9a]) | f3 a0 8[01] '
+# controls, Cf (format: soft hyphen, BOM, zero-width, direction marks, tags...) but U+200C and
+# U+200D (checked by joiner_misplaced), Zs but the ASCII space (no-break, en, em, thin...
+# spaces), Zl, Zp
+invisible=' c2 ([89][0-9a-f]|a0|ad) | d8 (8[0-5]|9c) | db 9d | dc 8f | e0 a2 9[01] | e0 a3 a2 | e1 9a 80 | e1 a0 8e | e2 80 (8[0-9abef]|a[89a-f]) | e2 81 (9f|a[0-9a-f]) | e3 80 80 | ef bb bf | ef bf b[9ab] | f0 91 82 bd | f0 91 83 8d | f0 93 90 b[0-9a-f] | f0 9b b2 a[0-3] | f0 9d 85 (b[3-9a]) | f3 a0 8[01] '
+# joiner_misplaced ' <hex> <hex> ... ': a zero-width non-joiner or joiner (e2 80 8c, e2 80 8d)
+# before the last @ (an FxA address's local part is ASCII), at the start or end of the domain,
+# next to an ASCII byte or to another joiner
+j='e2 80 8[cd]'
+joiner_misplaced() {
+  case $1 in *' 40 '*) lp="${1% 40 *} " dp=${1##* 40} ;; *) lp=$1 dp=' ' ;; esac
+  printf '%s\n' "${lp}" | grep -Eq " $j " && return 0
+  printf '%s\n' "${dp}" | grep -Eq "^ $j | $j \$| [0-7][0-9a-f] $j | $j [0-7][0-9a-f] | $j $j "
+}
 # email_hex <option> <FILE or ->: the email's bytes in hex, checked: at most 1 KiB (read no
-# further), one line, not blank, no control or invisible characters (NUL included: read as
-# bytes, not into a shell variable)
+# further), one BOM at the start dropped, one line, not blank, no control or invisible
+# characters, a BOM elsewhere among them (NUL included: read as bytes, not into a shell
+# variable)
 email_hex() {
   if [ "$2" = - ]; then
     [ ! -t 0 ] || die "$1 -: stdin is a terminal; put the email in a file with an editor and give its path"
@@ -42,6 +56,7 @@ email_hex() {
     h=$(head -c 1025 < "$2" | hexof) || die "$1: $2 can't be read"
   fi
   [ "${#h}" -le 2048 ] || die "$1: more than 1 KiB, not an email"
+  h=${h#efbbbf}
   case $h in *0d0a) h=${h%0d0a} ;; *0a) h=${h%0a} ;; esac
   [ -n "$h" ] || die "$1: an empty line, not an email"
   # pairs of hex: a byte below 0x20 (a newline, a CR, a tab, a NUL...) or 0x7f refused
@@ -49,8 +64,13 @@ email_hex() {
     die "$1: more than one line, or a control character: only the address, on one line"
   fi
   printf '%s' "$h" | fold -w 2 | grep -qvx 20 || die "$1: only spaces, not an email"
-  if printf ' %s ' "$(printf '%s' "$h" | fold -w 2 | tr '\n' ' ')" | grep -Eq "${invisible}"; then
+  # ' <hex> <hex> ... ', a space on each side of every byte
+  sp=" $(printf '%s' "$h" | fold -w 2 | tr '\n' ' ') "
+  if printf '%s\n' "${sp}" | grep -Eq "${invisible}"; then
     die "$1: an invisible character (a BOM, a no-break or zero-width space, a direction mark): type the address into the file again"
+  fi
+  if joiner_misplaced "${sp}"; then
+    die "$1: a zero-width non-joiner or joiner (U+200C, U+200D) outside the domain's non-ASCII letters, where it makes an address look like another: type the address into the file again"
   fi
   printf '%s' "$h"
 }

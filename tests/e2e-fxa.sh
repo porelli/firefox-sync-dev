@@ -1172,16 +1172,22 @@ exit 1" "avatar-owners.sh without binary log files: fails, saying why"
   # the undo of the docs
   echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${avatar_uid}');" | doc_sql
   check "$(echo "SELECT COUNT(*) FROM fxa_profile.avatar_selected WHERE avatarId = UNHEX('${avatar_id}');" | doc_sql)" 0 "the undo: the row deleted, its selection with it"
-  # fxa_profile's tables converted to a utf8mb4 collation of their own (against the utf8mb3
-  # deprecation warnings, or from a dump): on MySQL two utf8mb4 collations (theirs and the
-  # server's default, 0900_ai_ci) can't be compared, so the restore compares the URLs in
-  # utf8mb4_bin; without it ERROR 1267. The email in a file, by its path, as the docs give it.
-  # Then the tables back as they were
+  # fxa_profile's tables and fxa.emails converted to a utf8mb4 collation of their own (against the
+  # utf8mb3 deprecation warnings, or from a dump). On MySQL two utf8mb4 collations (the column's
+  # and the server's default, 0900_ai_ci) can't be compared (ERROR 1267): the URLs are compared
+  # as CONVERT(url USING utf8mb4), in the server's default, which avoids it, and COLLATE
+  # utf8mb4_bin makes the comparison exact; on fxa.emails's normalizedEmail it is the COLLATE
+  # utf8mb4_bin that avoids the 1267 (the restore by email, --uid-of-file). The email in a file,
+  # by its path, as the docs give it. Then the tables back as they were, each column's type and
+  # collation too
   if [ "${FXA_DB}" = mysql ]; then
-    profile_colls() { echo "SELECT TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'fxa_profile' AND TABLE_NAME IN ('avatar_providers', 'avatars', 'avatar_selected') ORDER BY 1;" | doc_sql | tr '\t\n' ': '; }
-    profile_convert() { while [ "$#" -ge 2 ]; do echo "ALTER TABLE fxa_profile.$1 CONVERT TO CHARACTER SET ${2%%_*} COLLATE $2;"; shift 2; done | doc_sql; }
+    conv_tables="'fxa_profile.avatar_providers', 'fxa_profile.avatars', 'fxa_profile.avatar_selected', 'fxa.emails'"
+    profile_colls() { echo "SELECT CONCAT(TABLE_SCHEMA, '.', TABLE_NAME), TABLE_COLLATION FROM information_schema.TABLES WHERE CONCAT(TABLE_SCHEMA, '.', TABLE_NAME) IN (${conv_tables}) ORDER BY 1;" | doc_sql | tr '\t\n' ': '; }
+    profile_columns() { echo "SELECT CONCAT(TABLE_SCHEMA, '.', TABLE_NAME, '.', COLUMN_NAME, ' ', COLUMN_TYPE, ' ', IFNULL(COLLATION_NAME, '-')) FROM information_schema.COLUMNS WHERE CONCAT(TABLE_SCHEMA, '.', TABLE_NAME) IN (${conv_tables}) ORDER BY 1;" | doc_sql | md5sum | cut -c1-32; }
+    profile_convert() { while [ "$#" -ge 2 ]; do echo "ALTER TABLE $1 CONVERT TO CHARACTER SET ${2%%_*} COLLATE $2;"; shift 2; done | doc_sql; }
     colls_before=$(profile_colls)
-    profile_convert avatar_providers utf8mb4_unicode_ci avatars utf8mb4_unicode_ci avatar_selected utf8mb4_unicode_ci
+    columns_before=$(profile_columns)
+    profile_convert fxa_profile.avatar_providers utf8mb4_unicode_ci fxa_profile.avatars utf8mb4_unicode_ci fxa_profile.avatar_selected utf8mb4_unicode_ci fxa.emails utf8mb4_unicode_ci
     email_path=$(mktemp)
     printf '%s\n' "${avatar_owner}" > "${email_path}"
     restored=$(avatar_restore "${avatar_uid}" "" "${avatar_id}" "${FXA_PROFILE_URL^^}/")
@@ -1189,13 +1195,13 @@ exit 1" "avatar-owners.sh without binary log files: fails, saying why"
     uid_by_path=$({ sh "${CODE}/db/mysql/repair/avatar-restore.sh" --uid-of-file "${email_path}" | doc_sql; } 2>&1)
     echo "UPDATE fxa_profile.avatars SET url = 'https://accounts.fxa.test/img/a/${avatar_id}' WHERE id = UNHEX('${avatar_id}');" | doc_sql
     check "$(profile_colls)|${restored}|${by_path}|${uid_by_path}|$(avatar_restore "${avatar_uid}" "" "${avatar_id}")" \
-      "avatar_providers:utf8mb4_unicode_ci avatar_selected:utf8mb4_unicode_ci avatars:utf8mb4_unicode_ci |put back and selected ${url} for the account, uid ${avatar_uid}${tail}|nothing changed: ${url} is already selected for ${avatar_owner}, uid ${avatar_uid}|${avatar_uid}|URL corrected to ${url} and selected for the account, uid ${avatar_uid}${tail}" \
-      "the restore with fxa_profile's tables in utf8mb4_unicode_ci (MySQL): by uid, by an email file's path, --uid-of-file by its path, a wrong URL corrected"
+      "fxa.emails:utf8mb4_unicode_ci fxa_profile.avatar_providers:utf8mb4_unicode_ci fxa_profile.avatar_selected:utf8mb4_unicode_ci fxa_profile.avatars:utf8mb4_unicode_ci |put back and selected ${url} for the account, uid ${avatar_uid}${tail}|nothing changed: ${url} is already selected for ${avatar_owner}, uid ${avatar_uid}|${avatar_uid}|URL corrected to ${url} and selected for the account, uid ${avatar_uid}${tail}" \
+      "the restore with fxa_profile's tables and fxa.emails in utf8mb4_unicode_ci (MySQL): by uid, by an email file's path, --uid-of-file by its path, a wrong URL corrected"
     rm -f "${email_path}"
     echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${avatar_uid}');" | doc_sql
     # shellcheck disable=SC2046 # (the table and collation pairs)
     profile_convert $(tr ':' ' ' <<< "${colls_before}")
-    check "$(profile_colls)" "${colls_before}" "fxa_profile's tables back in their collations (${colls_before% })"
+    check "$(profile_colls) $(profile_columns)" "${colls_before} ${columns_before}" "fxa_profile's tables and fxa.emails back in their collations, each column's too (${colls_before% })"
   fi
 fi
 fi
