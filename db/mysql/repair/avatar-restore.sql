@@ -54,7 +54,9 @@ SET @shown = CONCAT(COALESCE(@row_url, @url), ' for uid ', @uid, ' (',
   IF(@prev IS NULL, 'none selected before', CONCAT('selected before: ', LOWER(HEX(@prev)))), ')');
 -- the undo: the selection from before put back only while the restored picture is still the
 -- one selected (a newer upload stays) and its row is still there, then the row deleted if it
--- was put back. Run twice, it changes nothing more
+-- was put back, or else the restored picture's selection deleted if it is still there (none
+-- selected, as after a put back, when the avatar from before is gone). Run twice, it changes
+-- nothing more
 SET @prev_hex = LOWER(HEX(@prev));
 SET @sel_back = IF(@prev IS NULL, NULL, CONCAT('UPDATE fxa_profile.avatar_selected SET avatarId = UNHEX(''', @prev_hex,
   ''') WHERE userId = UNHEX(''', @uid, ''') AND avatarId = UNHEX(''', @id, ''') AND EXISTS (SELECT 1 FROM fxa_profile.avatars WHERE id = UNHEX(''',
@@ -62,7 +64,7 @@ SET @sel_back = IF(@prev IS NULL, NULL, CONCAT('UPDATE fxa_profile.avatar_select
 SET @undo = CASE
   WHEN @inserted > 0 THEN CONCAT_WS(' ', @sel_back,
     CONCAT('DELETE FROM fxa_profile.avatars WHERE id = UNHEX(''', @id, ''') AND userId = UNHEX(''', @uid, ''');'))
-  WHEN @selected > 0 THEN COALESCE(@sel_back,
+  WHEN @selected > 0 THEN CONCAT_WS(' ', @sel_back,
     CONCAT('DELETE FROM fxa_profile.avatar_selected WHERE userId = UNHEX(''', @uid, ''') AND avatarId = UNHEX(''', @id, ''');'))
 END;
 SELECT CASE

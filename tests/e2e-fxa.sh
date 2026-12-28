@@ -1091,16 +1091,14 @@ if [ "${FXA_DB_CONTAINERS:-1}" != 0 ]; then
   }
   # undo_of <put|sel> <id> <id selected before, or none>: the undo line avatar-restore.sql
   # prints for this account (the selection back only while <id> is selected, then the row
-  # deleted after a put back)
+  # deleted after a put back, or <id>'s selection after a selection only)
   undo_of() {
     local back=""
     [ -z "$3" ] || back="UPDATE fxa_profile.avatar_selected SET avatarId = UNHEX('$3') WHERE userId = UNHEX('${avatar_uid}') AND avatarId = UNHEX('$2') AND EXISTS (SELECT 1 FROM fxa_profile.avatars WHERE id = UNHEX('$3'));"
     if [ "$1" = put ]; then
       printf '%s' "${back:+${back} }DELETE FROM fxa_profile.avatars WHERE id = UNHEX('$2') AND userId = UNHEX('${avatar_uid}');"
-    elif [ -n "${back}" ]; then
-      printf '%s' "${back}"
     else
-      printf '%s' "DELETE FROM fxa_profile.avatar_selected WHERE userId = UNHEX('${avatar_uid}') AND avatarId = UNHEX('$2');"
+      printf '%s' "${back:+${back} }DELETE FROM fxa_profile.avatar_selected WHERE userId = UNHEX('${avatar_uid}') AND avatarId = UNHEX('$2');"
     fi
   }
   avatar_emails() { { sh "${repair}/avatar-restore.sh" --emails "$@" | doc_sql; } 2>&1 | tr '\t\n' ' ;'; }
@@ -1200,6 +1198,16 @@ exit 1" "avatar-owners.sh without binary log files: fails, saying why"
   check "${out}|${got}|${out2}|$(echo "${undo}" | doc_sql 2>&1)$(avatar_selected)|$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | doc_sql)" \
     "put back and selected ${url} for uid ${avatar_uid} (selected before: ${mono_id})${tail};${undo}|${sel_new}|0|put back and selected ${url} for uid ${avatar_uid} (selected before: ${mono_id})${tail};${undo}|${sel_before/${avatar_uid}:${mono_id} /}|0" \
     "the undo after a newer upload: the newer upload stays selected, the row put back deleted; with the letter avatar's row gone: no error, the row deleted, none selected"
+  # a row kept, selected over the letter avatar, whose row is then gone: the undo unselects the
+  # picture (none selected, as after a put back), the row kept; twice, nothing more
+  echo "$(upload_row "${avatar_id}") ${mono_row} $(select_sql "${mono_id}")" | doc_sql
+  undo=$(undo_of sel "${avatar_id}" "${mono_id}")
+  out=$(avatar_restore "${avatar_uid}" "${avatar_id}")
+  echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${mono_id}');" | doc_sql
+  check "${out}|$(echo "${undo}" | doc_sql 2>&1)$(avatar_selected)|$(echo "${undo}" | doc_sql 2>&1)$(avatar_selected)|$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | doc_sql)" \
+    "selected ${url} for uid ${avatar_uid} (selected before: ${mono_id})${tail};${undo}|${sel_before/${avatar_uid}:${mono_id} /}|${sel_before/${avatar_uid}:${mono_id} /}|1" \
+    "the undo of a selection only with the letter avatar's row gone: none selected, no error, the row kept; twice: nothing more"
+  echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${avatar_uid}');" | doc_sql
   # fxa_profile's tables converted to a utf8mb4 collation of their own (against the utf8mb3
   # deprecation warnings, or from a dump): on MySQL two utf8mb4 collations (the column's and the
   # server's default, 0900_ai_ci) can't be compared (ERROR 1267), so the restore converts the

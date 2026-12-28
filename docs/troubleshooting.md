@@ -113,7 +113,7 @@ The commands below are for compose, run in the checkout. For the Quadlets and th
 
     Check the URL of the result line: it must be under your `FXA_PROFILE_URL` of today. An instance whose `FXA_PROFILE_URL` changed has avatars under the old address too, and one under it won't load: undo, then run it again with the current address.
 
-    To undo it, give the client that `undo` line. After a put back, it deletes the row (its selection goes with it) and selects the avatar from before again, if there was one (the letter avatar the bug left); after a selection only, it puts back the selection from before. It changes the selection only while the restored picture is still the selected one: a picture uploaded since stays. Running it twice changes nothing more. Then drop the cache as in the next step:
+    To undo it, give the client that `undo` line. After a put back, it deletes the row (its selection goes with it) and selects the avatar from before again, if there was one (the letter avatar the bug left); after a selection only, it puts back the selection from before, or, if that avatar is gone, leaves none selected (a new letter avatar comes with the next profile load). It changes the selection only while the restored picture is still the selected one: a picture uploaded since stays. Running it twice changes nothing more. With several restores on one account, run their undo lines newest first: each one puts back the selection the next older restore left, so in another order an older undo deletes a picture a newer one still has to go back from, and the account can end up with no picture or with one it had replaced. Then drop the cache as in the next step:
 
     ```bash
     echo "<the undo line>" | <client>
