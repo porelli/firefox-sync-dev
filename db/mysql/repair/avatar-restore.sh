@@ -5,8 +5,10 @@
 # client (as root), on MySQL or MariaDB:
 #   avatar-restore.sh (--uid UID | --email-file FILE | both) --id ID --base FXA_PROFILE_URL | <client>
 #   avatar-restore.sh --uid-of-file FILE | <client>   the uid of a verified email, nothing changed
-# FILE holds the email: one line, not empty, no control characters (its last newline, and a CR
-# before it, dropped). An address from someone's message goes into it with an editor, so it
+# FILE holds the email: one line, not empty, at most 1 KiB, no control characters and no
+# invisible ones (a BOM, a no-break or zero-width space, a direction mark: Unicode's Cf, Zs but
+# the ASCII space, Zl, Zp), its last newline (and a CR before it) dropped; letters of any script
+# pass as they are. An address from someone's message goes into it with an editor, so it
 # never passes through a shell, where a ' in it would end a quoted argument and a $( or ` after
 # it would run; nor through a terminal prompt, where the lines of a paste after the first would
 # reach the shell. FILE "-": stdin, only when it is not a terminal (a pipe, a redirect).
@@ -14,6 +16,8 @@
 # four reach the SQL as hex (X'…'), so no character of theirs, a quote or a backslash, can end
 # the string, whatever the server's sql_mode. The email is never printed.
 # On a mistake it prints the reason, nothing on stdout, and exits 2.
+# bytes, not the locale's characters: in a UTF-8 locale, bash's [a-f] can match an á
+export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "avatar-restore: $*" >&2; exit 2; }
 usage() { die "usage: avatar-restore.sh (--uid UID | --email-file (FILE | -) | both) --id ID --base FXA_PROFILE_URL, or --uid-of-file (FILE | -)"; }
@@ -22,16 +26,22 @@ hex32() { case $1 in *[!0-9A-Fa-f]*) return 1 ;; esac; [ "${#1}" -eq 32 ]; }
 nl='
 '
 hexof() { od -An -v -tx1 | tr -d ' \n'; }
-# email_hex <option> <FILE or ->: the email's bytes in hex, checked: one line, not blank, no
-# control characters (NUL included: read as bytes, not into a shell variable)
+# the UTF-8 of Unicode's invisible characters, as the bytes of hexof split by spaces: C1
+# controls, Cf (format: soft hyphen, BOM, zero-width, direction marks, tags...), Zs but the
+# ASCII space (no-break, en, em, thin... spaces), Zl, Zp
+invisible=' c2 ([89][0-9a-f]|a0|ad) | d8 (8[0-5]|9c) | db 9d | dc 8f | e0 a2 9[01] | e0 a3 a2 | e1 9a 80 | e1 a0 8e | e2 80 (8[0-9a-f]|a[89a-f]) | e2 81 (9f|a[0-9a-f]) | e3 80 80 | ef bb bf | ef bf b[9ab] | f0 91 82 bd | f0 91 83 8d | f0 93 90 b[0-9a-f] | f0 9b b2 a[0-3] | f0 9d 85 (b[3-9a]) | f3 a0 8[01] '
+# email_hex <option> <FILE or ->: the email's bytes in hex, checked: at most 1 KiB (read no
+# further), one line, not blank, no control or invisible characters (NUL included: read as
+# bytes, not into a shell variable)
 email_hex() {
   if [ "$2" = - ]; then
     [ ! -t 0 ] || die "$1 -: stdin is a terminal; put the email in a file with an editor and give its path"
-    h=$(hexof) || die "$1: stdin can't be read"
+    h=$(head -c 1025 | hexof) || die "$1: stdin can't be read"
   else
     [ -f "$2" ] && [ -r "$2" ] || die "$1: no readable file $2"
-    h=$(hexof < "$2") || die "$1: $2 can't be read"
+    h=$(head -c 1025 < "$2" | hexof) || die "$1: $2 can't be read"
   fi
+  [ "${#h}" -le 2048 ] || die "$1: more than 1 KiB, not an email"
   case $h in *0d0a) h=${h%0d0a} ;; *0a) h=${h%0a} ;; esac
   [ -n "$h" ] || die "$1: an empty line, not an email"
   # pairs of hex: a byte below 0x20 (a newline, a CR, a tab, a NUL...) or 0x7f refused
@@ -39,6 +49,9 @@ email_hex() {
     die "$1: more than one line, or a control character: only the address, on one line"
   fi
   printf '%s' "$h" | fold -w 2 | grep -qvx 20 || die "$1: only spaces, not an email"
+  if printf ' %s ' "$(printf '%s' "$h" | fold -w 2 | tr '\n' ' ')" | grep -Eq "${invisible}"; then
+    die "$1: an invisible character (a BOM, a no-break or zero-width space, a direction mark): type the address into the file again"
+  fi
   printf '%s' "$h"
 }
 # CONVERT(X'<hex>' USING utf8mb4): a string of any bytes, without quoting
@@ -56,8 +69,10 @@ while [ "$#" -gt 0 ]; do
     --uid-of-file) uid_of_file=$2 ;;
     *) usage ;;
   esac
-  # an option given empty is a mistake, never the same as not given
+  # an option given empty is a mistake, never the same as not given; given twice, which one
+  # was meant isn't known
   [ -n "$2" ] || die "$1: empty"
+  case "${given} " in *" $1 "*) die "$1 given twice" ;; esac
   given="${given} $1"
   shift 2
 done

@@ -3,8 +3,9 @@
 python3 -I tests/test_avatar_restore.py
 
 avatar-restore.sh: what it refuses prints nothing for the client and exits 2 (a value of several
-lines among them: a line-by-line check passed those once, with GNU grep; an empty value; an email
-file of more than one line, a blank one or control characters; "-" on a terminal); what it takes
+lines among them: a line-by-line check passed those once, with GNU grep; an empty value, one given
+twice; an email file of more than one line, a blank one, over 1 KiB, control or invisible
+characters; "-" on a terminal); what it takes
 reaches the SQL only as X'<hex>', the email from a file or a pipe. avatar-owners.awk: a statement on
 fxa_profile.avatars over several lines is reported. Run in the docs workflow, on Linux (sh: dash)."""
 
@@ -110,6 +111,60 @@ class Refused(unittest.TestCase):
             self.assertRefused("--email-file", email_file(data), "--id", ID, "--base", BASE)
             self.assertRefused("--uid-of-file", "-", stdin=data)
 
+    def test_invisible(self):
+        # a BOM (Notepad), a no-break or zero-width space (copied from a web page or a mail), a
+        # soft hyphen, a direction mark, a tag: refused, each with the message; letters of
+        # other scripts, an en dash: taken
+        for c in ["\ufeff", "\u00a0", "\u200b", "\u200d", "\u00ad", "\u200f", "\u2028", "\u3000", "\U000e0041", "\u0085"]:
+            for data in [(c + "a@example.com").encode(), ("a" + c + "@example.com\n").encode()]:
+                r = restore("--uid-of-file", "-", stdin=data)
+                self.assertEqual((r.returncode, r.stdout), (2, ""), (c, r.stderr))
+                self.assertIn("an invisible character", r.stderr)
+
+    def test_invisible_table(self):
+        # the script's table of invisible characters is Unicode's Cf, Zs, Zl, Zp and C1 (Cc),
+        # and nothing else assigned (this Python's Unicode version)
+        import unicodedata
+        table = re.search(r"^invisible='(.*)'$", SCRIPT.read_text(), re.M).group(1)
+        rx = re.compile(table)
+        wrong = []
+        for cp in range(0x80, 0x110000):
+            if 0xD800 <= cp <= 0xDFFF:
+                continue
+            cat = unicodedata.category(chr(cp))
+            if cat == "Cn":
+                continue
+            got = bool(rx.search(" " + " ".join("%02x" % b for b in chr(cp).encode()) + "  "))
+            if got != (cat in ("Cf", "Zs", "Zl", "Zp", "Cc")):
+                wrong.append(f"U+{cp:04X} {cat}")
+        self.assertEqual(wrong, [], f"Unicode {unicodedata.unidata_version}")
+
+    def test_size(self):
+        # 1 KiB at most, and no further read (a picture's file given by mistake)
+        for data in [b"a" * 1025, b"a" * 1024 + b"\n" + b"b" * 100000, b"\x00" * 3000000]:
+            r = restore("--uid-of-file", "-", stdin=data)
+            self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
+            self.assertIn("more than 1 KiB", r.stderr)
+            self.assertRefused("--uid-of-file", email_file(data))
+        self.assertEqual(restore("--uid-of-file", "-", stdin=b"a" * 1023 + b"\n").returncode, 0)
+
+    def test_twice(self):
+        # an option given twice: which one was meant isn't known
+        self.assertRefused("--uid", UID, "--uid", UID.upper(), "--id", ID, "--base", BASE)
+        self.assertRefused("--uid", UID, "--id", ID, "--id", ID, "--base", BASE)
+        self.assertRefused("--uid", UID, "--id", ID, "--base", BASE, "--base", BASE)
+        self.assertRefused("--email-file", email_file(b"a@example.com"), "--email-file", email_file(b"b@example.com"),
+                           "--id", ID, "--base", BASE)
+        self.assertRefused("--uid-of-file", "-", "--uid-of-file", "-", stdin=b"a@example.com\n")
+
+    def test_locale(self):
+        # the checks are on bytes: in a UTF-8 locale bash's [a-f] can match an á
+        import shutil
+        if shutil.which("bash"):
+            r = subprocess.run(["bash", str(SCRIPT), "--uid", "\u00e1" * 32, "--id", ID, "--base", BASE],
+                               capture_output=True, env={"LC_ALL": "en_US.UTF-8", "PATH": "/usr/bin:/bin"})
+            self.assertEqual((r.returncode, r.stdout), (2, b""), r.stderr)
+
     def test_terminal(self):
         # "-" is a pipe or a redirect, never the terminal (a paste's later lines reach the shell)
         for args in [("--uid-of-file", "-"), ("--email-file", "-", "--id", ID, "--base", BASE)]:
@@ -128,7 +183,8 @@ class Taken(unittest.TestCase):
     def test_email_file(self):
         # what a requester's address can hold: quotes, backslashes, a shell's $( and `, a space,
         # non-ASCII; from a file and from stdin, its last newline (and a CR before it) dropped
-        for email in ["x\\'; SELECT 1; -- @example.com", "a'$(touch /tmp/ran)'`id`\"@example.com", " Bob@example.com", "j\u00f6rg@example.com"]:
+        for email in ["x\\'; SELECT 1; -- @example.com", "a'$(touch /tmp/ran)'`id`\"@example.com", " Bob@example.com", "j\u00f6rg@example.com",
+                      "\u65e5\u672c@example.jp", "a\u2013b@example.com"]:
             for end in [b"\n", b"\r\n", b""]:
                 data = email.encode() + end
                 for r in [restore("--email-file", "-", "--id", ID, "--base", BASE, stdin=data),
