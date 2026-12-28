@@ -9,8 +9,8 @@
 -- It changes nothing unless the account exists, avatars are stored under @base, and the id is
 -- free or already this account's upload; never another account's picture or a letter avatar.
 -- It selects the picture, replacing the account's avatar. It prints what it did and the avatar
--- selected before, and when it changed something, the SQL that undoes it. Run again, it
--- changes nothing more.
+-- selected before, and when it changed something, the SQL that undoes it (the selection put
+-- back only while the restored picture is still selected). Run again, it changes nothing more.
 
 SET @uid = LOWER(TRIM(@uid));
 SET @id = LOWER(TRIM(@id));
@@ -23,7 +23,7 @@ SET @bid = IF(@id REGEXP '^[0-9a-f]{32}$', UNHEX(@id), NULL);
 -- column may have any (utf8mb3 upstream, another utf8mb4 one after a conversion), and on MySQL
 -- two different utf8mb4 collations can't be compared (ERROR 1267)
 SET @stored = (SELECT CONVERT(LEFT(url, CHAR_LENGTH(@base)) USING utf8mb4) FROM fxa_profile.avatars
-  WHERE @base REGEXP '^https?://[^/]+'
+  WHERE LOWER(@base) REGEXP '^https?://[^/]+'
     AND (LOWER(CONVERT(LEFT(url, CHAR_LENGTH(@base) + 11) USING utf8mb4)) = LOWER(CONCAT(@base, '/v1/avatar/'))
       OR LOWER(CONVERT(LEFT(url, CHAR_LENGTH(@base) + 7) USING utf8mb4)) = LOWER(CONCAT(@base, '/img/a/')))
   LIMIT 1);
@@ -52,15 +52,18 @@ SET @selected = ROW_COUNT();
 
 SET @shown = CONCAT(COALESCE(@row_url, @url), ' for uid ', @uid, ' (',
   IF(@prev IS NULL, 'none selected before', CONCAT('selected before: ', LOWER(HEX(@prev)))), ')');
--- the undo: the row deleted if it was put back (its selection goes with it), the selection
--- before put back
-SET @put_prev = IF(@prev IS NULL, CONCAT('DELETE FROM fxa_profile.avatar_selected WHERE userId = UNHEX(''', @uid, ''');'),
-  CONCAT('INSERT INTO fxa_profile.avatar_selected (userId, avatarId) VALUES (UNHEX(''', @uid, '''), UNHEX(''',
-    LOWER(HEX(@prev)), ''')) ON DUPLICATE KEY UPDATE avatarId = VALUES(avatarId);'));
+-- the undo: the selection from before put back only while the restored picture is still the
+-- one selected (a newer upload stays) and its row is still there, then the row deleted if it
+-- was put back. Run twice, it changes nothing more
+SET @prev_hex = LOWER(HEX(@prev));
+SET @sel_back = IF(@prev IS NULL, NULL, CONCAT('UPDATE fxa_profile.avatar_selected SET avatarId = UNHEX(''', @prev_hex,
+  ''') WHERE userId = UNHEX(''', @uid, ''') AND avatarId = UNHEX(''', @id, ''') AND EXISTS (SELECT 1 FROM fxa_profile.avatars WHERE id = UNHEX(''',
+  @prev_hex, '''));'));
 SET @undo = CASE
-  WHEN @inserted > 0 THEN CONCAT('DELETE FROM fxa_profile.avatars WHERE id = UNHEX(''', @id, ''') AND userId = UNHEX(''', @uid, ''');',
-    IF(@prev IS NULL, '', CONCAT(' ', @put_prev)))
-  WHEN @selected > 0 THEN @put_prev
+  WHEN @inserted > 0 THEN CONCAT_WS(' ', @sel_back,
+    CONCAT('DELETE FROM fxa_profile.avatars WHERE id = UNHEX(''', @id, ''') AND userId = UNHEX(''', @uid, ''');'))
+  WHEN @selected > 0 THEN COALESCE(@sel_back,
+    CONCAT('DELETE FROM fxa_profile.avatar_selected WHERE userId = UNHEX(''', @uid, ''') AND avatarId = UNHEX(''', @id, ''');'))
 END;
 SELECT CASE
   WHEN @acct IS NULL THEN 'nothing changed: no account with that uid'

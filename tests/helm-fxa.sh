@@ -1683,10 +1683,13 @@ PY
   [[ "${got}" == "200 $([[ "${avatar_fix}" == 1 ]] && echo "${avatar_url}" || echo "https://profile.fxa.test/v1/avatar/${alice:0:1}")" ]] \
     || fail "alice's profile with FXA_AVATAR_FIX=${avatar_fix}: ${got}"
   avatar_sql() { kubectl exec -i "${DB_POD}" -- sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
-  # avatar_restore <uid> <id>: the docs' step 3, avatar-restore.sh into the client, its result
-  # line; its refusals in the output too (a refusal or an SQL error is output to compare, not an exit of set -e)
+  # avatar_restore <uid> <id>: the docs' step 3, avatar-restore.sh into the client, its whole
+  # output, lines joined by ";" (the result, the undo line after a change, a refusal or an SQL
+  # error: output to compare, not an exit of set -e)
   avatar_restore() {
-    { sh "${REPO_ROOT}/db/mysql/repair/avatar-restore.sh" --uid "$1" --id "$2" --base "${BASE:-https://profile.fxa.test}" | avatar_sql | head -n 1; } 2>&1 || true
+    local out
+    out=$({ sh "${REPO_ROOT}/db/mysql/repair/avatar-restore.sh" --uid "$1" --id "$2" --base "${BASE:-https://profile.fxa.test}" | avatar_sql; } 2>&1 || true)
+    printf '%s' "${out//$'\n'/;}"
   }
   local alice_uid other_uid
   alice_uid=$(echo "SELECT LOWER(HEX(uid)) FROM fxa.accounts WHERE normalizedEmail = '${alice}';" | avatar_sql)
@@ -1711,7 +1714,10 @@ PY
   local prev_sel was="none selected before"
   prev_sel=$(echo "SELECT LOWER(HEX(avatarId)) FROM fxa_profile.avatar_selected WHERE userId = UNHEX('${alice_uid}');" | avatar_sql)
   [[ -z "${prev_sel}" ]] || was="selected before: ${prev_sel}"
-  local first="put back and selected ${avatar_url} for uid ${alice_uid} (${was}): now drop the profile cache of that uid"
+  # its undo line: the selection from before back (only while the upload is selected), the row deleted
+  local undo="DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${alice_uid}');"
+  [[ -z "${prev_sel}" ]] || undo="UPDATE fxa_profile.avatar_selected SET avatarId = UNHEX('${prev_sel}') WHERE userId = UNHEX('${alice_uid}') AND avatarId = UNHEX('${avatar_id}') AND EXISTS (SELECT 1 FROM fxa_profile.avatars WHERE id = UNHEX('${prev_sel}')); ${undo}"
+  local first="put back and selected ${avatar_url} for uid ${alice_uid} (${was}): now drop the profile cache of that uid;${undo}"
   [[ "${avatar_fix}" == 1 ]] && first="nothing changed: ${avatar_url} for uid ${alice_uid} is already selected"
   got="$(avatar_restore "${alice_uid}" "${avatar_id}")|$(avatar_restore "${alice_uid}" "${avatar_id}")"
   [[ "${got}" == "${first}|nothing changed: ${avatar_url} for uid ${alice_uid} is already selected" ]] || fail "the restore for alice, twice: ${got}"

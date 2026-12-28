@@ -1081,11 +1081,28 @@ if [ "${FXA_DB_CONTAINERS:-1}" != 0 ]; then
   # the client as the docs run it, the SQL on stdin
   doc_sql() { dc exec -T fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
   repair="${CODE}/db/mysql/repair"
-  # avatar_restore <uid> <id> [base]: the docs' step 3, avatar-restore.sh into the client; its
-  # refusals in the output too; avatar_restore: its result line only, avatar_restore_full: and
-  # the undo line after it
-  avatar_restore_full() { { sh "${repair}/avatar-restore.sh" --uid "$1" --id "$2" --base "${3:-${FXA_PROFILE_URL}}" | doc_sql; } 2>&1; }
-  avatar_restore() { { sh "${repair}/avatar-restore.sh" --uid "$1" --id "$2" --base "${3:-${FXA_PROFILE_URL}}" | doc_sql | head -n 1; } 2>&1; }
+  # avatar_restore <uid> <id> [base]: the docs' step 3, avatar-restore.sh into the client: its
+  # whole output, lines joined by ";" (the result, the undo line after a change, a refusal or
+  # an SQL error)
+  avatar_restore() {
+    local out
+    out=$({ sh "${repair}/avatar-restore.sh" --uid "$1" --id "$2" --base "${3:-${FXA_PROFILE_URL}}" | doc_sql; } 2>&1)
+    printf '%s' "${out//$'\n'/;}"
+  }
+  # undo_of <put|sel> <id> <id selected before, or none>: the undo line avatar-restore.sql
+  # prints for this account (the selection back only while <id> is selected, then the row
+  # deleted after a put back)
+  undo_of() {
+    local back=""
+    [ -z "$3" ] || back="UPDATE fxa_profile.avatar_selected SET avatarId = UNHEX('$3') WHERE userId = UNHEX('${avatar_uid}') AND avatarId = UNHEX('$2') AND EXISTS (SELECT 1 FROM fxa_profile.avatars WHERE id = UNHEX('$3'));"
+    if [ "$1" = put ]; then
+      printf '%s' "${back:+${back} }DELETE FROM fxa_profile.avatars WHERE id = UNHEX('$2') AND userId = UNHEX('${avatar_uid}');"
+    elif [ -n "${back}" ]; then
+      printf '%s' "${back}"
+    else
+      printf '%s' "DELETE FROM fxa_profile.avatar_selected WHERE userId = UNHEX('${avatar_uid}') AND avatarId = UNHEX('$2');"
+    fi
+  }
   avatar_emails() { { sh "${repair}/avatar-restore.sh" --emails "$@" | doc_sql; } 2>&1 | tr '\t\n' ' ;'; }
   avatar_selected() { echo "SELECT LOWER(HEX(userId)), LOWER(HEX(avatarId)) FROM fxa_profile.avatar_selected ORDER BY 1;" | doc_sql | tr '\t\n' ': '; }
   avatar_owners() { docker run --rm --volumes-from "$(dc ps -q fxa-db):ro" -v "${repair}:/repair:ro" --security-opt label=disable --entrypoint sh mariadb:lts /repair/avatar-owners.sh "$@" 2>&1; }
@@ -1123,53 +1140,66 @@ exit 1" "avatar-owners.sh without binary log files: fails, saying why"
   # checked each line alone once), and a uid for --emails: refused whole, nothing for the client
   before=$(avatar_selected)
   sql_line=$'\n'"'; SELECT 0x494E4A4543544544 AS injected; -- "
+  joined=${sql_line//$'\n'/;}
   check "$(avatar_restore "${zeros%0}1" "${avatar_id}")|$(avatar_restore "${avatar_uid}" 0123)|$(avatar_restore "${avatar_uid}" "${avatar_id}" https://accounts.fxa.test)|$(avatar_restore "${avatar_uid}" "${avatar_id}" httpx://profile.fxa.test)|$(avatar_restore "${avatar_uid}${sql_line}" "${avatar_id}")|$(avatar_restore "${avatar_uid}" "${avatar_id}${sql_line}")|$(avatar_restore "${avatar_uid}" "${avatar_id}" "${FXA_PROFILE_URL}"$'\nx')|$(avatar_emails "${avatar_uid}${sql_line}")|$(avatar_selected)" \
-    "nothing changed: no account with that uid|avatar-restore: --id: 32 hex characters, the name of the picture's file, not 0123|nothing changed: no avatar is stored under that @base, set it to FXA_PROFILE_URL|avatar-restore: --base: your FXA_PROFILE_URL, e.g. https://profile.example.com, not httpx://profile.fxa.test|avatar-restore: --uid: 32 hex characters, the account's uid (avatar-owners.sh), not ${avatar_uid}${sql_line}|avatar-restore: --id: 32 hex characters, the name of the picture's file, not ${avatar_id}${sql_line}|avatar-restore: --base: your FXA_PROFILE_URL, e.g. https://profile.example.com, not ${FXA_PROFILE_URL}"$'\nx'"|avatar-restore: --emails: 32 hex characters, not ${avatar_uid}${sql_line//$'\n'/;};|${before}" \
-    "the restore: an unknown uid, a short id, another service's URL or a URL that isn't one as @base, a value of several lines: refused or nothing changed"
+    "nothing changed: no account with that uid|avatar-restore: --id: 32 hex characters, the name of the picture's file, not 0123|nothing changed: no avatar is stored under that @base, set it to FXA_PROFILE_URL|avatar-restore: --base: your FXA_PROFILE_URL, e.g. https://profile.example.com, not httpx://profile.fxa.test|avatar-restore: --uid: 32 hex characters, the account's uid (avatar-owners.sh), not ${avatar_uid}${joined}|avatar-restore: --id: 32 hex characters, the name of the picture's file, not ${avatar_id}${joined}|avatar-restore: --base: your FXA_PROFILE_URL, e.g. https://profile.example.com, not ${FXA_PROFILE_URL};x|avatar-restore: --emails: 32 hex characters, not ${avatar_uid}${joined};|${before}" \
+    "the restore: an unknown uid, a short id, another service's URL or a URL that isn't one as @base, a value of several lines: refused or nothing changed, no undo line"
   prev_sel=$(echo "SELECT LOWER(HEX(avatarId)) FROM fxa_profile.avatar_selected WHERE userId = UNHEX('${avatar_uid}');" | doc_sql)
   if [ -n "${prev_sel}" ]; then was="selected before: ${prev_sel}"; else was="none selected before"; fi
-  if [ "${FXA_AVATAR_FIX}" = 1 ]; then first="nothing changed: ${url} for uid ${avatar_uid} is already selected"; else first="put back and selected ${url} for uid ${avatar_uid} (${was})${tail}"; fi
+  if [ "${FXA_AVATAR_FIX}" = 1 ]; then first="nothing changed: ${url} for uid ${avatar_uid} is already selected"; else first="put back and selected ${url} for uid ${avatar_uid} (${was})${tail};$(undo_of put "${avatar_id}" "${prev_sel}")"; fi
   check "$(avatar_restore "${avatar_uid}" "${avatar_id}")|$(avatar_restore "${avatar_uid^^}" "${avatar_id}" "${FXA_PROFILE_URL^^}/")" \
     "${first}|nothing changed: ${url} for uid ${avatar_uid} is already selected" \
-    "the restore by uid $([ "${FXA_AVATAR_FIX}" = 1 ] && echo "finds the upload selected" || echo "puts the upload's row back and selects it"); again (uid and @base in capitals, @base with a slash; the URL as stored): nothing more"
+    "the restore by uid $([ "${FXA_AVATAR_FIX}" = 1 ] && echo "finds the upload selected" || echo "puts the upload's row back and selects it, its undo line"); again (uid and @base in capitals, @base with a slash; the URL as stored): nothing more, no undo line"
   after=$(avatar_selected)
   # a wrong id: another account's picture (its row made here, for a uid of no account), and a
   # letter avatar of this account's (made here)
-  other_id=$(printf 'ab%.0s' $(seq 16)) mono_id=$(printf 'ce%.0s' $(seq 16))
-  echo "INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('${other_id}'), '${FXA_PROFILE_URL}/img/a/${other_id}', UNHEX('${other_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa';
-    INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('${mono_id}'), '${FXA_PROFILE_URL}/v1/avatar/z', UNHEX('${avatar_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa';" | doc_sql
+  other_id=$(printf 'ab%.0s' $(seq 16)) mono_id=$(printf 'ce%.0s' $(seq 16)) new_id=$(printf 'ad%.0s' $(seq 16))
+  mono_row="INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('${mono_id}'), '${FXA_PROFILE_URL}/v1/avatar/z', UNHEX('${avatar_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa';"
+  echo "INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('${other_id}'), '${FXA_PROFILE_URL}/img/a/${other_id}', UNHEX('${other_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa'; ${mono_row}" | doc_sql
   check "$(avatar_restore "${avatar_uid}" "${other_id}")|$(avatar_restore "${avatar_uid}" "${mono_id}")|$(avatar_selected)|$(echo "SELECT LOWER(HEX(userId)), url FROM fxa_profile.avatars WHERE id IN (UNHEX('${other_id}'), UNHEX('${mono_id}')) ORDER BY id;" | doc_sql | tr '\t\n' ' ;')" \
     "nothing changed: that id is another account's picture|nothing changed: that id is not an uploaded picture of this account (a letter avatar, or another provider's)|${after}|${other_uid} ${FXA_PROFILE_URL}/img/a/${other_id};${avatar_uid} ${FXA_PROFILE_URL}/v1/avatar/z;" \
     "the restore with another account's picture id, or a letter avatar's of this account, changes nothing: the selection and both rows as they were"
   echo "DELETE FROM fxa_profile.avatars WHERE id IN (UNHEX('${other_id}'), UNHEX('${mono_id}'));" | doc_sql
   # a row kept but not selected (accounts images before v1.344.0): selected; its undo, the
-  # selection only (none before)
+  # selection only (none before), run twice
   echo "DELETE FROM fxa_profile.avatar_selected WHERE userId = UNHEX('${avatar_uid}');" | doc_sql
-  out=$(avatar_restore_full "${avatar_uid}" "${avatar_id}")
+  out=$(avatar_restore "${avatar_uid}" "${avatar_id}")
   sel_after=$(avatar_selected)
-  sed -n 2p <<< "${out}" | doc_sql
-  check "${out//$'\n'/;}|${sel_after}|$(echo "SELECT COUNT(*) FROM fxa_profile.avatar_selected WHERE userId = UNHEX('${avatar_uid}');" | doc_sql)|$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | doc_sql)" \
-    "selected ${url} for uid ${avatar_uid} (none selected before)${tail};DELETE FROM fxa_profile.avatar_selected WHERE userId = UNHEX('${avatar_uid}');|${after}|0|1" \
-    "the restore of a row kept but not selected: selected; its undo: the selection only, the row kept"
+  undo=$(undo_of sel "${avatar_id}" "")
+  check "${out}|${sel_after}|$(echo "${undo} ${undo}" | doc_sql 2>&1)$(echo "SELECT COUNT(*) FROM fxa_profile.avatar_selected WHERE userId = UNHEX('${avatar_uid}');" | doc_sql)|$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | doc_sql)" \
+    "selected ${url} for uid ${avatar_uid} (none selected before)${tail};${undo}|${after}|0|1" \
+    "the restore of a row kept but not selected: selected; its undo (twice): the selection only, the row kept"
   # the cache drop: the account's profiles in Redis (the flow test loaded them) gone, every
   # entry (<uid>, and <uid>:scoped:… of a relier given only some of the profile, if any)
   cached() { dc exec -T fxa-redis redis-cli --scan --pattern "fxa-profile:*profileCache*:${avatar_uid}*" | grep -c .; }
   cached_before=$(cached)
   check "$(dc exec -T fxa-profile node -e "fetch('http://localhost:1111/v1/cache/${avatar_uid}', {method: 'DELETE', headers: {authorization: 'Bearer ' + process.env.AUTH_SECRET_BEARER_TOKEN}}).then(r => console.log(r.status))") $([ "${cached_before}" -gt 0 ] && echo cached) $(cached)" "200 cached 0" \
     "the account's profile cache dropped (200), its profileCache entries in Redis gone"
-  # the undo the restore prints, after a put back: the row deleted, and the account's avatar
-  # before (a letter avatar, as the bug left it: made here) selected again
-  echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${avatar_uid}');
-    INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('${mono_id}'), '${FXA_PROFILE_URL}/v1/avatar/z', UNHEX('${avatar_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa';
-    INSERT INTO fxa_profile.avatar_selected (userId, avatarId) VALUES (UNHEX('${avatar_uid}'), UNHEX('${mono_id}')) ON DUPLICATE KEY UPDATE avatarId = VALUES(avatarId);" | doc_sql
+  # the undo the restore prints after a put back, the account's avatar before a letter avatar
+  # (as the bug left it: made here): the row deleted, the letter avatar selected again; run
+  # twice, nothing more
+  upload_row() { echo "INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('$1'), '${FXA_PROFILE_URL}/img/a/$1', UNHEX('${avatar_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa';"; }
+  select_sql() { echo "INSERT INTO fxa_profile.avatar_selected (userId, avatarId) VALUES (UNHEX('${avatar_uid}'), UNHEX('$1')) ON DUPLICATE KEY UPDATE avatarId = VALUES(avatarId);"; }
+  echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${avatar_uid}'); ${mono_row} $(select_sql "${mono_id}")" | doc_sql
   sel_before=$(avatar_selected)
-  out=$(avatar_restore_full "${avatar_uid}" "${avatar_id}")
-  undo=$(sed -n 2p <<< "${out}")
-  echo "${undo}" | doc_sql
-  check "$(head -n 1 <<< "${out}")|${undo}|$(avatar_selected)|$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | doc_sql)" \
-    "put back and selected ${url} for uid ${avatar_uid} (selected before: ${mono_id})${tail}|DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${avatar_uid}'); INSERT INTO fxa_profile.avatar_selected (userId, avatarId) VALUES (UNHEX('${avatar_uid}'), UNHEX('${mono_id}')) ON DUPLICATE KEY UPDATE avatarId = VALUES(avatarId);|${sel_before}|0" \
-    "the undo the restore prints after a put back: the row deleted, the letter avatar selected before selected again"
+  undo=$(undo_of put "${avatar_id}" "${mono_id}")
+  out=$(avatar_restore "${avatar_uid}" "${avatar_id}")
+  check "${out}|$(echo "${undo}" | doc_sql 2>&1)$(avatar_selected)|$(echo "${undo}" | doc_sql 2>&1)$(avatar_selected)|$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | doc_sql)" \
+    "put back and selected ${url} for uid ${avatar_uid} (selected before: ${mono_id})${tail};${undo}|${sel_before}|${sel_before}|0" \
+    "the undo the restore prints after a put back: the row deleted, the letter avatar selected before selected again; twice: nothing more"
+  # re-uploaded after the restore, then the undo: the newer upload stays selected, the row put
+  # back deleted. Then the letter avatar's row gone before the undo: no error, the row deleted
+  # all the same (its selection with it), none selected
+  out=$(avatar_restore "${avatar_uid}" "${avatar_id}")
+  echo "$(upload_row "${new_id}") $(select_sql "${new_id}")" | doc_sql
+  sel_new=$(avatar_selected)
+  got="$(echo "${undo}" | doc_sql 2>&1)$(avatar_selected)|$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | doc_sql)"
+  echo "$(select_sql "${mono_id}") DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${new_id}');" | doc_sql
+  out2=$(avatar_restore "${avatar_uid}" "${avatar_id}")
   echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${mono_id}');" | doc_sql
+  check "${out}|${got}|${out2}|$(echo "${undo}" | doc_sql 2>&1)$(avatar_selected)|$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | doc_sql)" \
+    "put back and selected ${url} for uid ${avatar_uid} (selected before: ${mono_id})${tail};${undo}|${sel_new}|0|put back and selected ${url} for uid ${avatar_uid} (selected before: ${mono_id})${tail};${undo}|${sel_before/${avatar_uid}:${mono_id} /}|0" \
+    "the undo after a newer upload: the newer upload stays selected, the row put back deleted; with the letter avatar's row gone: no error, the row deleted, none selected"
   # fxa_profile's tables converted to a utf8mb4 collation of their own (against the utf8mb3
   # deprecation warnings, or from a dump): on MySQL two utf8mb4 collations (the column's and the
   # server's default, 0900_ai_ci) can't be compared (ERROR 1267), so the restore converts the
@@ -1184,7 +1214,7 @@ exit 1" "avatar-owners.sh without binary log files: fails, saying why"
     columns_before=$(profile_columns)
     profile_convert avatar_providers utf8mb4_unicode_ci avatars utf8mb4_unicode_ci avatar_selected utf8mb4_unicode_ci
     check "$(profile_colls)|$(avatar_restore "${avatar_uid}" "${avatar_id}" "${FXA_PROFILE_URL^^}/")|$(avatar_restore "${avatar_uid}" "${avatar_id}")" \
-      "avatar_providers:utf8mb4_unicode_ci avatar_selected:utf8mb4_unicode_ci avatars:utf8mb4_unicode_ci |put back and selected ${url} for uid ${avatar_uid} (none selected before)${tail}|nothing changed: ${url} for uid ${avatar_uid} is already selected" \
+      "avatar_providers:utf8mb4_unicode_ci avatar_selected:utf8mb4_unicode_ci avatars:utf8mb4_unicode_ci |put back and selected ${url} for uid ${avatar_uid} (none selected before)${tail};$(undo_of put "${avatar_id}" "")|nothing changed: ${url} for uid ${avatar_uid} is already selected" \
       "the restore with fxa_profile's tables in utf8mb4_unicode_ci (MySQL): put back (@base in capitals), then nothing more"
     echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${avatar_uid}');" | doc_sql
     # shellcheck disable=SC2046 # (the table and collation pairs)
