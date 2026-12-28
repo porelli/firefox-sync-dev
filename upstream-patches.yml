@@ -122,15 +122,15 @@
     firefox-sync-fxa-migrations.container, the chart's fxa-auth.yaml) already stop at
     "Access denied for user"; tests/helm-fxa.sh checks it with every image tested.
 
-# Not pinned yet: the pull request is not opened (porelli/fxa third-party-auth-flags, b0143d8b54,
-# on mozilla/fxa main c911921444). Once it has a number, fill pr and base (the merge base) and
+# Not pinned yet: the pull request is not opened (porelli/fxa third-party-auth-flags, a4247bc598, signed,
+# on mozilla/fxa main b0558ab9af). Once it has a number, fill pr and base (the merge base) and
 # uncomment. Release v1.350.0 takes the port (one import line of a test file differs).
 # - id: fxa-third-party-auth-flags
 #   repo: mozilla/fxa
 #   pr: <number>
 #   head_repo: porelli/fxa
-#   base: c9119214445a15d8507c2b607e1d4e74972f352c
-#   sha: b0143d8b5442e30b430ab1d55ef10f29f98879a8
+#   base: b0558ab9afd2492ddfd17ae9574565d77b3cb064
+#   sha: a4247bc5981ece3cd850d6673d9dd5bdbc735e56
 #   component: fxa-mono
 #   ports: upstream-patches/fxa-third-party-auth-flags
 #   why: >-
@@ -145,7 +145,7 @@
 #     compose/fxa.yml (keep GOOGLE_AUTH_ENABLED and APPLE_AUTH_ENABLED). Remove the ports directory.
 
 # Not pinned yet: the pull request is not opened (porelli/fxa fix-profile-monogram-prefix,
-# f6eaa74322 before it is signed, on mozilla/fxa main b0558ab9af). Once it has a number: fill pr,
+# 4147cf3e64, signed, on mozilla/fxa main b0558ab9af). Once it has a number: fill pr,
 # base (the merge base) and sha (the PR's head: signing changes it) and uncomment; set
 # FXA_AVATAR_FIX_PR in tests/fxa_fix.sh to mozilla/fxa#<number>; replace mozilla/fxa#<number> in
 # CHANGELOG.md, docs/accounts.md#profile-pictures and
@@ -160,7 +160,7 @@
 #   pr: <number>
 #   head_repo: porelli/fxa
 #   base: b0558ab9afd2492ddfd17ae9574565d77b3cb064
-#   sha: f6eaa74322bc7c40c390f9da98642e39ba2396f8
+#   sha: 4147cf3e649d13e146a70b5cbad83732d7ab17de
 #   component: fxa-mono
 #   why: >-
 #     fix(profile-server, settings): tell monograms apart by their full prefix. The profile server
