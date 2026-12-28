@@ -1080,89 +1080,68 @@ if [ "${FXA_DB_CONTAINERS:-1}" != 0 ]; then
   echo "== the uploaded picture given back, as docs/troubleshooting.md#a-profile-picture-goes-back-to-the-letter-avatar does it"
   # the client as the docs run it, the SQL on stdin
   doc_sql() { dc exec -T fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
-  # avatar_restore <uid> <email> <id> [base]: as the docs' step 3, avatar-restore.sh into the
-  # client (an empty uid or email: not given; the email as a file, on stdin: --email-file -);
-  # its refusals in the output too. NBE=1: the session's sql_mode with NO_BACKSLASH_ESCAPES
-  avatar_restore() {
-    local args=(--id "$3" --base "${4:-${FXA_PROFILE_URL}}")
-    [ -z "$1" ] || args+=(--uid "$1")
-    [ -z "$2" ] || args+=(--email-file -)
-    { printf '%s\n' "$2" | sh "${CODE}/db/mysql/repair/avatar-restore.sh" "${args[@]}" |
-      { [ -z "${NBE:-}" ] || echo "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES');"; cat; } | doc_sql; } 2>&1
-  }
+  repair="${CODE}/db/mysql/repair"
+  # avatar_restore <uid> <id> [base]: the docs' step 3, avatar-restore.sh into the client; its
+  # refusals in the output too
+  avatar_restore() { { sh "${repair}/avatar-restore.sh" --uid "$1" --id "$2" --base "${3:-${FXA_PROFILE_URL}}" | doc_sql; } 2>&1; }
+  avatar_emails() { { sh "${repair}/avatar-restore.sh" --emails "$@" | doc_sql; } 2>&1 | tr '\t\n' ' ;'; }
   avatar_selected() { echo "SELECT LOWER(HEX(userId)), LOWER(HEX(avatarId)) FROM fxa_profile.avatar_selected ORDER BY 1;" | doc_sql | tr '\t\n' ': '; }
-  avatar_owners() { docker run --rm --volumes-from "$(dc ps -q fxa-db):ro" -v "${CODE}/db/mysql/repair:/repair:ro" --entrypoint sh mariadb:lts /repair/avatar-owners.sh "$@" 2>&1; }
+  avatar_owners() { docker run --rm --volumes-from "$(dc ps -q fxa-db):ro" -v "${repair}:/repair:ro" --entrypoint sh mariadb:lts /repair/avatar-owners.sh "$@" 2>&1; }
   # test_uploaded_avatar_stays' upload, the newest file, and its account, the newest ffs-…@example.com
   avatar_id=$(dc exec -T fxa-profile ls -t /fxa/packages/fxa-profile-server/var/public | grep -m1 -E '^[0-9a-f]{32}$')
   avatar_owner=$(echo "SELECT normalizedEmail FROM fxa.accounts WHERE normalizedEmail LIKE 'ffs-%@example.com' ORDER BY createdAt DESC LIMIT 1;" | doc_sql)
   avatar_uid=$(echo "SELECT LOWER(HEX(uid)) FROM fxa.accounts WHERE normalizedEmail = '${avatar_owner}';" | doc_sql)
+  owner_email=$(echo "SELECT email FROM fxa.accounts WHERE uid = UNHEX('${avatar_uid}');" | doc_sql)
   url="${FXA_PROFILE_URL}/img/a/${avatar_id}" tail=": now drop the profile cache of that uid"
   check "$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | doc_sql)" "${FXA_AVATAR_FIX}" \
     "the upload ${avatar_id} of ${avatar_owner}: its row $([ "${FXA_AVATAR_FIX}" = 1 ] && echo kept || echo "deleted (upstream's bug)")"
+  # step 1
   if [ "${FXA_DB}" = mysql ]; then
     if [ "${FXA_AVATAR_FIX}" = 0 ]; then
       check "$(avatar_owners | grep -c "^${avatar_id} ${avatar_uid}$")" 1 "avatar-owners.sh: MySQL's binary log names the deleted upload's account"
     fi
-    # what it says when it finds nothing, or can't read the log (another basename: no files)
+    # what it says when it can't read the log (another basename: no files)
     check "$(avatar_owners /var/lib/mysql nolog; echo "exit $?")" \
       "avatar-owners: no binary log /var/lib/mysql/nolog.NNNNNN: binary logging is off (FXA_DB=mariadb, or --disable-log-bin), or the logs were purged. Open the files instead.
 exit 1" "avatar-owners.sh without binary log files: fails, saying why"
   else
     check "$(avatar_owners > /dev/null; echo "exit $?")" "exit 1" "avatar-owners.sh on MariaDB (no binary log): fails"
   fi
+  # step 2: the verified emails of the uids, the account's own and a secondary one made here; an
+  # unverified one (anyone can add someone else's) not listed; a uid of no account, nothing
+  zeros=$(printf '0%.0s' $(seq 32)) other_uid=$(printf 'cd%.0s' $(seq 16))
+  echo "INSERT INTO fxa.emails (normalizedEmail, email, uid, emailCode, isVerified, isPrimary, createdAt) VALUES
+    ('other-${avatar_owner}', 'Other-${avatar_owner}', UNHEX('${avatar_uid}'), UNHEX('${zeros}'), 1, 0, 0),
+    ('unverified-${avatar_owner}', 'unverified-${avatar_owner}', UNHEX('${avatar_uid}'), UNHEX('${zeros}'), 0, 0, 0);" | doc_sql
+  check "$(avatar_emails "${avatar_uid}" "${other_uid}")" "${avatar_uid} ${owner_email} primary;${avatar_uid} Other-${avatar_owner} secondary;" \
+    "avatar-restore.sh --emails: a uid's verified emails, primary first; nothing for an unverified one or a uid of no account"
+  echo "DELETE FROM fxa.emails WHERE uid = UNHEX('${avatar_uid}') AND normalizedEmail IN ('other-${avatar_owner}', 'unverified-${avatar_owner}');" | doc_sql
+  # step 3, what it refuses or changes nothing for: a uid of no account, a short id, another
+  # service's URL or one that isn't a URL as @base; a uid, id or base of several lines (grep -x
+  # checked each line alone once), and a uid for --emails: refused whole, nothing for the client
   before=$(avatar_selected)
-  # an address of the owner's that it hasn't verified: anyone can add one of another person's
-  echo "INSERT INTO fxa.emails (normalizedEmail, email, uid, emailCode, isVerified, isPrimary, createdAt) VALUES ('unverified-${avatar_owner}', 'unverified-${avatar_owner}', UNHEX('${avatar_uid}'), UNHEX('$(printf '0%.0s' $(seq 32))'), 0, 0, 0);" | doc_sql
-  check "$(avatar_restore "" nobody@example.org "${avatar_id}")|$(avatar_restore "" "unverified-${avatar_owner}" "${avatar_id}")|$(avatar_restore "$(printf '0%.0s' $(seq 31))1" "" "${avatar_id}")|$(avatar_restore "" "" "${avatar_id}")|$(avatar_restore "${avatar_uid}" "" 0123)|$(avatar_restore "${avatar_uid}" "" "${avatar_id}" https://accounts.fxa.test)|$(avatar_restore "${avatar_uid}" "" "${avatar_id}" httpx://profile.fxa.test)|$(avatar_selected)" \
-    "nothing changed: no account with that email (verified)|nothing changed: no account with that email (verified)|nothing changed: no account with that uid|avatar-restore: --uid or --email-file: the account's uid (avatar-owners.sh), or a file with one of its verified emails|avatar-restore: --id: 32 hex characters, the name of the picture's file, not 0123|nothing changed: no avatar is stored under that @base, set it to FXA_PROFILE_URL|avatar-restore: --base: your FXA_PROFILE_URL, e.g. https://profile.example.com, not httpx://profile.fxa.test|${before}" \
-    "the restore: an unknown email, an unverified one, an unknown uid, neither, a short id, another service's URL or a URL that isn't one as @base change nothing"
-  # a value of several lines (grep -x checked each line alone once): refused whole, nothing
-  # for the client; and --uid-of, as the pre-v1.344.0 note runs it: the owner's uid for one
-  # of its verified emails (in capitals, a space before it), nothing for the unverified one
   sql_line=$'\n'"'; SELECT 0x494E4A4543544544 AS injected; -- "
-  uid_of() { printf '%s\n' "$1" | sh "${CODE}/db/mysql/repair/avatar-restore.sh" --uid-of-file - | doc_sql; }
-  check "$(avatar_restore "${avatar_uid}${sql_line}" "" "${avatar_id}")|$(avatar_restore "${avatar_uid}" "" "${avatar_id}${sql_line}")|$(avatar_restore "${avatar_uid}" "" "${avatar_id}" "${FXA_PROFILE_URL}"$'\nx')|$(avatar_restore "${avatar_uid}" "${avatar_owner}"$'\necho ran' "${avatar_id}")|$(avatar_restore "${avatar_uid}" "   " "${avatar_id}")|$(uid_of " ${avatar_owner^^}")|$(uid_of "unverified-${avatar_owner}")|$(avatar_selected)" \
-    "avatar-restore: --uid: 32 hex characters, not ${avatar_uid}${sql_line}|avatar-restore: --id: 32 hex characters, the name of the picture's file, not ${avatar_id}${sql_line}|avatar-restore: --base: your FXA_PROFILE_URL, e.g. https://profile.example.com, not ${FXA_PROFILE_URL}"$'\nx'"|avatar-restore: --email-file: more than one line, or a control character: only the address, on one line|avatar-restore: --email-file: only spaces, not an email|${avatar_uid}||${before}" \
-    "the restore with a uid, an id or a base of several lines, an email file of two lines or of spaces: refused; --uid-of-file: the owner's uid for a verified email, nothing for an unverified one"
-  echo "DELETE FROM fxa.emails WHERE normalizedEmail = 'unverified-${avatar_owner}';" | doc_sql
-  if [ "${FXA_AVATAR_FIX}" = 1 ]; then first="nothing changed: ${url} is already selected for the account, uid ${avatar_uid}"; else first="put back and selected ${url} for the account, uid ${avatar_uid}${tail}"; fi
-  check "$(avatar_restore "${avatar_uid}" "" "${avatar_id}")|$(avatar_restore "" " ${avatar_owner^^}" "${avatar_id}" "${FXA_PROFILE_URL^^}/")|$(avatar_restore "${avatar_uid^^}" "${avatar_owner}" "${avatar_id}")" \
-    "${first}|nothing changed: ${url} is already selected for ${avatar_owner}, uid ${avatar_uid}|nothing changed: ${url} is already selected for ${avatar_owner}, uid ${avatar_uid}" \
-    "the restore by uid $([ "${FXA_AVATAR_FIX}" = 1 ] && echo "finds the upload selected" || echo "puts the upload's row back and selects it"); by email (in capitals, a space before it; @base in capitals with a slash, the URL as stored), by both: nothing more"
+  check "$(avatar_restore "${zeros%0}1" "${avatar_id}")|$(avatar_restore "${avatar_uid}" 0123)|$(avatar_restore "${avatar_uid}" "${avatar_id}" https://accounts.fxa.test)|$(avatar_restore "${avatar_uid}" "${avatar_id}" httpx://profile.fxa.test)|$(avatar_restore "${avatar_uid}${sql_line}" "${avatar_id}")|$(avatar_restore "${avatar_uid}" "${avatar_id}${sql_line}")|$(avatar_restore "${avatar_uid}" "${avatar_id}" "${FXA_PROFILE_URL}"$'\nx')|$(avatar_emails "${avatar_uid}${sql_line}")|$(avatar_selected)" \
+    "nothing changed: no account with that uid|avatar-restore: --id: 32 hex characters, the name of the picture's file, not 0123|nothing changed: no avatar is stored under that @base, set it to FXA_PROFILE_URL|avatar-restore: --base: your FXA_PROFILE_URL, e.g. https://profile.example.com, not httpx://profile.fxa.test|avatar-restore: --uid: 32 hex characters, the account's uid (avatar-owners.sh), not ${avatar_uid}${sql_line}|avatar-restore: --id: 32 hex characters, the name of the picture's file, not ${avatar_id}${sql_line}|avatar-restore: --base: your FXA_PROFILE_URL, e.g. https://profile.example.com, not ${FXA_PROFILE_URL}"$'\nx'"|avatar-restore: --emails: 32 hex characters, not ${avatar_uid}${sql_line//$'\n'/;};|${before}" \
+    "the restore: an unknown uid, a short id, another service's URL or a URL that isn't one as @base, a value of several lines: refused or nothing changed"
+  if [ "${FXA_AVATAR_FIX}" = 1 ]; then first="nothing changed: ${url} for uid ${avatar_uid} is already selected"; else first="put back and selected ${url} for uid ${avatar_uid}${tail}"; fi
+  check "$(avatar_restore "${avatar_uid}" "${avatar_id}")|$(avatar_restore "${avatar_uid^^}" "${avatar_id}" "${FXA_PROFILE_URL^^}/")" \
+    "${first}|nothing changed: ${url} for uid ${avatar_uid} is already selected" \
+    "the restore by uid $([ "${FXA_AVATAR_FIX}" = 1 ] && echo "finds the upload selected" || echo "puts the upload's row back and selects it"); again (uid and @base in capitals, @base with a slash; the URL as stored): nothing more"
   after=$(avatar_selected)
-  # one of the account's other emails, verified (fxa.emails, a secondary one made here)
-  echo "INSERT INTO fxa.emails (normalizedEmail, email, uid, emailCode, isVerified, isPrimary, createdAt) VALUES ('other-${avatar_owner}', 'other-${avatar_owner}', UNHEX('${avatar_uid}'), UNHEX('$(printf '0%.0s' $(seq 32))'), 1, 0, 0);" | doc_sql
-  check "$(avatar_restore "" "other-${avatar_owner}" "${avatar_id}")|$(avatar_selected)" "nothing changed: ${url} is already selected for other-${avatar_owner}, uid ${avatar_uid}|${after}" "the restore with a verified secondary email of the account: the same account"
-  echo "DELETE FROM fxa.emails WHERE normalizedEmail = 'other-${avatar_owner}';" | doc_sql
-  # an address that ends a quoted string where a backslash escapes a quote (the default sql_mode):
-  # avatar-restore.sh passes it as hex, so it is only an address, with NO_BACKSLASH_ESCAPES too.
-  # One unknown, and one verified address of the owner's (made here, as hex): found as it is.
-  # The client prints a backslash doubled
-  evil="x\\'; SELECT 0x494E4A4543544544 AS injected; -- \"o''neil\"@example.com"
-  mine="q\\'\\\\'\"; select 0x494e4a4543544544; -- ${avatar_owner}"
-  echo "INSERT INTO fxa.emails (normalizedEmail, email, uid, emailCode, isVerified, isPrimary, createdAt) VALUES ($(printf "CONVERT(X'%s' USING utf8mb4)" "$(printf '%s' "${mine}" | od -An -v -tx1 | tr -d ' \n')"), 'x', UNHEX('${avatar_uid}'), UNHEX('$(printf '0%.0s' $(seq 32))'), 1, 0, 0);" | doc_sql
-  shown=${mine//\\/\\\\}
-  check "$(avatar_restore "" "${evil}" "${avatar_id}")|$(NBE=1 avatar_restore "" "${evil}" "${avatar_id}")|$(avatar_restore "" "${mine}" "${avatar_id}")|$(NBE=1 avatar_restore "${avatar_uid}" "${mine}" "${avatar_id}")|$(avatar_selected)" \
-    "nothing changed: no account with that email (verified)|nothing changed: no account with that email (verified)|nothing changed: ${url} is already selected for ${shown}, uid ${avatar_uid}|nothing changed: ${url} is already selected for ${shown}, uid ${avatar_uid}|${after}" \
-    "the restore with emails of backslashes and quotes, sql_mode with and without NO_BACKSLASH_ESCAPES: no SQL of theirs run, the owner's found as it is"
-  echo "DELETE FROM fxa.emails WHERE uid = UNHEX('${avatar_uid}') AND normalizedEmail LIKE 'q%' AND email = 'x';" | doc_sql
   # a wrong id: another account's picture (its row made here, for a uid of no account), and a
   # letter avatar of this account's (made here)
-  other_id=$(printf 'ab%.0s' $(seq 16)) other_uid=$(printf 'cd%.0s' $(seq 16)) mono_id=$(printf 'ce%.0s' $(seq 16))
+  other_id=$(printf 'ab%.0s' $(seq 16)) mono_id=$(printf 'ce%.0s' $(seq 16))
   echo "INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('${other_id}'), '${FXA_PROFILE_URL}/img/a/${other_id}', UNHEX('${other_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa';
     INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('${mono_id}'), '${FXA_PROFILE_URL}/v1/avatar/z', UNHEX('${avatar_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa';" | doc_sql
-  check "$(avatar_restore "${avatar_uid}" "" "${other_id}")|$(avatar_restore "${avatar_uid}" "" "${mono_id}")|$(avatar_selected)|$(echo "SELECT LOWER(HEX(userId)), url FROM fxa_profile.avatars WHERE id IN (UNHEX('${other_id}'), UNHEX('${mono_id}')) ORDER BY id;" | doc_sql | tr '\t\n' ' ;')" \
+  check "$(avatar_restore "${avatar_uid}" "${other_id}")|$(avatar_restore "${avatar_uid}" "${mono_id}")|$(avatar_selected)|$(echo "SELECT LOWER(HEX(userId)), url FROM fxa_profile.avatars WHERE id IN (UNHEX('${other_id}'), UNHEX('${mono_id}')) ORDER BY id;" | doc_sql | tr '\t\n' ' ;')" \
     "nothing changed: that id is another account's picture|nothing changed: that id is not an uploaded picture of this account (a letter avatar, or another provider's)|${after}|${other_uid} ${FXA_PROFILE_URL}/img/a/${other_id};${avatar_uid} ${FXA_PROFILE_URL}/v1/avatar/z;" \
     "the restore with another account's picture id, or a letter avatar's of this account, changes nothing: the selection and both rows as they were"
   echo "DELETE FROM fxa_profile.avatars WHERE id IN (UNHEX('${other_id}'), UNHEX('${mono_id}'));" | doc_sql
-  # a URL that round 1's script could write with a wrong @base, corrected by a run with the right
-  # one; a row kept but not selected (images before v1.344.0), selected
-  echo "UPDATE fxa_profile.avatars SET url = 'https://accounts.fxa.test/img/a/${avatar_id}' WHERE id = UNHEX('${avatar_id}');" | doc_sql
-  fixed=$(avatar_restore "${avatar_uid}" "" "${avatar_id}")
+  # a row kept but not selected (accounts images before v1.344.0): selected
   echo "DELETE FROM fxa_profile.avatar_selected WHERE userId = UNHEX('${avatar_uid}');" | doc_sql
-  check "${fixed}|$(avatar_restore "${avatar_uid}" "" "${avatar_id}")|$(echo "SELECT COUNT(*) FROM fxa_profile.avatars a JOIN fxa_profile.avatar_selected s ON s.avatarId = a.id AND s.userId = a.userId WHERE a.id = UNHEX('${avatar_id}') AND a.url = '${url}';" | doc_sql)" \
-    "URL corrected to ${url} and selected for the account, uid ${avatar_uid}${tail}|selected ${url} for the account, uid ${avatar_uid}${tail}|1" \
-    "a wrong URL of the upload's row corrected; a row not selected, selected; its row back, with its URL, selected for its own account"
+  check "$(avatar_restore "${avatar_uid}" "${avatar_id}")|$(avatar_selected)" "selected ${url} for uid ${avatar_uid}${tail}|${after}" \
+    "the restore of a row kept but not selected: selected"
   # the cache drop: the account's profiles in Redis (the flow test loaded them) gone, every
   # entry (<uid>, and <uid>:scoped:… of a relier given only some of the profile, if any)
   cached() { dc exec -T fxa-redis redis-cli --scan --pattern "fxa-profile:*profileCache*:${avatar_uid}*" | grep -c .; }
@@ -1172,47 +1151,26 @@ exit 1" "avatar-owners.sh without binary log files: fails, saying why"
   # the undo of the docs
   echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${avatar_uid}');" | doc_sql
   check "$(echo "SELECT COUNT(*) FROM fxa_profile.avatar_selected WHERE avatarId = UNHEX('${avatar_id}');" | doc_sql)" 0 "the undo: the row deleted, its selection with it"
-  # avatar-restore.sql's own guard, past avatar-restore.sh (which refuses such a file): an email
-  # given (@email_given = 1) that comes out NULL or empty changes nothing, the uid alone is not
-  # enough. Empty: refused on both servers; Latin-1's é, not UTF-8: MySQL's CONVERT makes it
-  # NULL (refused), MariaDB's a ? (no such account). With the uid of the account and its
-  # deleted picture's id, so a restore that went ahead would put the row back
-  raw_restore() { { echo "SET @uid = '${avatar_uid}', @email = CONVERT(X'$1' USING utf8mb4), @email_given = 1, @id = '${avatar_id}', @base = '${FXA_PROFILE_URL}';"; cat "${CODE}/db/mysql/repair/avatar-restore.sql"; } | doc_sql; }
-  guard="nothing changed: the email given is empty or not UTF-8 (save its file as UTF-8)"
-  if [ "${FXA_DB}" = mysql ]; then latin1=${guard}; else latin1="nothing changed: no account with that email (verified)"; fi
-  check "$(raw_restore "")|$(raw_restore "6e6f626f6479e9406578616d706c652e6f7267")|$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | doc_sql)" \
-    "${guard}|${latin1}|0" \
-    "the restore with an email given that comes out empty or NULL (not UTF-8, past the script): nothing changed, not by the uid alone"
-  # fxa_profile's tables and fxa.emails converted to a utf8mb4 collation of their own (against the
-  # utf8mb3 deprecation warnings, or from a dump). On MySQL two utf8mb4 collations (the column's
-  # and the server's default, 0900_ai_ci) can't be compared (ERROR 1267): the URLs are compared
-  # as CONVERT(url USING utf8mb4), in the server's default, which avoids it, and COLLATE
-  # utf8mb4_bin makes the comparison exact; on fxa.emails's normalizedEmail it is the COLLATE
-  # utf8mb4_bin that avoids the 1267 (the restore by email, --uid-of-file). The email in a file,
-  # by its path, as the docs give it. Then the tables back as they were, each column's type and
-  # collation too
+  # fxa_profile's tables converted to a utf8mb4 collation of their own (against the utf8mb3
+  # deprecation warnings, or from a dump): on MySQL two utf8mb4 collations (the column's and the
+  # server's default, 0900_ai_ci) can't be compared (ERROR 1267), so the restore compares the
+  # URLs converted to utf8mb4, in utf8mb4_bin. Then the tables back as they were, each column's
+  # type and collation too
   if [ "${FXA_DB}" = mysql ]; then
-    conv_tables="'fxa_profile.avatar_providers', 'fxa_profile.avatars', 'fxa_profile.avatar_selected', 'fxa.emails'"
-    profile_colls() { echo "SELECT CONCAT(TABLE_SCHEMA, '.', TABLE_NAME), TABLE_COLLATION FROM information_schema.TABLES WHERE CONCAT(TABLE_SCHEMA, '.', TABLE_NAME) IN (${conv_tables}) ORDER BY 1;" | doc_sql | tr '\t\n' ': '; }
-    profile_columns() { echo "SELECT CONCAT(TABLE_SCHEMA, '.', TABLE_NAME, '.', COLUMN_NAME, ' ', COLUMN_TYPE, ' ', IFNULL(COLLATION_NAME, '-')) FROM information_schema.COLUMNS WHERE CONCAT(TABLE_SCHEMA, '.', TABLE_NAME) IN (${conv_tables}) ORDER BY 1;" | doc_sql | md5sum | cut -c1-32; }
-    profile_convert() { while [ "$#" -ge 2 ]; do echo "ALTER TABLE $1 CONVERT TO CHARACTER SET ${2%%_*} COLLATE $2;"; shift 2; done | doc_sql; }
+    conv_tables="'avatar_providers', 'avatars', 'avatar_selected'"
+    profile_colls() { echo "SELECT TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'fxa_profile' AND TABLE_NAME IN (${conv_tables}) ORDER BY 1;" | doc_sql | tr '\t\n' ': '; }
+    profile_columns() { echo "SELECT CONCAT(TABLE_NAME, '.', COLUMN_NAME, ' ', COLUMN_TYPE, ' ', IFNULL(COLLATION_NAME, '-')) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'fxa_profile' AND TABLE_NAME IN (${conv_tables}) ORDER BY 1;" | doc_sql | md5sum | cut -c1-32; }
+    profile_convert() { while [ "$#" -ge 2 ]; do echo "ALTER TABLE fxa_profile.$1 CONVERT TO CHARACTER SET ${2%%_*} COLLATE $2;"; shift 2; done | doc_sql; }
     colls_before=$(profile_colls)
     columns_before=$(profile_columns)
-    profile_convert fxa_profile.avatar_providers utf8mb4_unicode_ci fxa_profile.avatars utf8mb4_unicode_ci fxa_profile.avatar_selected utf8mb4_unicode_ci fxa.emails utf8mb4_unicode_ci
-    email_path=$(mktemp)
-    printf '%s\n' "${avatar_owner}" > "${email_path}"
-    restored=$(avatar_restore "${avatar_uid}" "" "${avatar_id}" "${FXA_PROFILE_URL^^}/")
-    by_path=$({ sh "${CODE}/db/mysql/repair/avatar-restore.sh" --email-file "${email_path}" --id "${avatar_id}" --base "${FXA_PROFILE_URL}" | doc_sql; } 2>&1)
-    uid_by_path=$({ sh "${CODE}/db/mysql/repair/avatar-restore.sh" --uid-of-file "${email_path}" | doc_sql; } 2>&1)
-    echo "UPDATE fxa_profile.avatars SET url = 'https://accounts.fxa.test/img/a/${avatar_id}' WHERE id = UNHEX('${avatar_id}');" | doc_sql
-    check "$(profile_colls)|${restored}|${by_path}|${uid_by_path}|$(avatar_restore "${avatar_uid}" "" "${avatar_id}")" \
-      "fxa.emails:utf8mb4_unicode_ci fxa_profile.avatar_providers:utf8mb4_unicode_ci fxa_profile.avatar_selected:utf8mb4_unicode_ci fxa_profile.avatars:utf8mb4_unicode_ci |put back and selected ${url} for the account, uid ${avatar_uid}${tail}|nothing changed: ${url} is already selected for ${avatar_owner}, uid ${avatar_uid}|${avatar_uid}|URL corrected to ${url} and selected for the account, uid ${avatar_uid}${tail}" \
-      "the restore with fxa_profile's tables and fxa.emails in utf8mb4_unicode_ci (MySQL): by uid, by an email file's path, --uid-of-file by its path, a wrong URL corrected"
-    rm -f "${email_path}"
+    profile_convert avatar_providers utf8mb4_unicode_ci avatars utf8mb4_unicode_ci avatar_selected utf8mb4_unicode_ci
+    check "$(profile_colls)|$(avatar_restore "${avatar_uid}" "${avatar_id}" "${FXA_PROFILE_URL^^}/")|$(avatar_restore "${avatar_uid}" "${avatar_id}")" \
+      "avatar_providers:utf8mb4_unicode_ci avatar_selected:utf8mb4_unicode_ci avatars:utf8mb4_unicode_ci |put back and selected ${url} for uid ${avatar_uid}${tail}|nothing changed: ${url} for uid ${avatar_uid} is already selected" \
+      "the restore with fxa_profile's tables in utf8mb4_unicode_ci (MySQL): put back (@base in capitals), then nothing more"
     echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${avatar_uid}');" | doc_sql
     # shellcheck disable=SC2046 # (the table and collation pairs)
     profile_convert $(tr ':' ' ' <<< "${colls_before}")
-    check "$(profile_colls) $(profile_columns)" "${colls_before} ${columns_before}" "fxa_profile's tables and fxa.emails back in their collations, each column's too (${colls_before% })"
+    check "$(profile_colls) $(profile_columns)" "${colls_before} ${columns_before}" "fxa_profile's tables back in their collations, each column's too (${colls_before% })"
   fi
 fi
 fi
