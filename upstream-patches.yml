@@ -148,8 +148,9 @@
 # 8191aa6db2, on mozilla/fxa main ee2e2b0327). Once it has a number: fill pr and base (the merge
 # base) and uncomment; set FXA_AVATAR_FIX_PR in tests/fxa_fix.sh to mozilla/fxa#<number>; replace
 # mozilla/fxa#<number> in CHANGELOG.md, docs/accounts.md#profile-pictures and
-# docs/troubleshooting.md (the branch's docs CI fails until then: check_docs_coverage.py). The
-# CHANGELOG entry and the docs are written as they read with the fix pinned. It applies to
+# docs/troubleshooting.md (the branch's docs CI fails until then: check_docs_coverage.py, which
+# also fails on the number there while this entry is commented out or FXA_AVATAR_FIX_PR
+# differs). The CHANGELOG entry and the docs are written as they read with the fix pinned. It applies to
 # v1.350.0 as it is (no port). After the merge that uncomments it, release by tag or by the
 # weekly run, not by hand, until the fxa-mono run of that commit has passed: the CHANGELOG says
 # our images carry the fix before the published image does.
