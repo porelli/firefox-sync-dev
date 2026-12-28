@@ -1585,6 +1585,13 @@ if [ -z "${SKIP_FXA:-}" ]; then
   # --volumes-from :ro (MySQL: a row deleted here found in it, rootless podman reading the
   # database's files), the profile cache dropped in firefox-sync-fxa-profile
   q_sql() { podman exec -i firefox-sync-fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
+  # (the server's socket, which the docs' client uses: up to a minute after its TCP port; else
+  # what the container has, for the log)
+  for _ in $(seq 1 30); do
+    [ "$(echo "SELECT 1;" | q_sql)" = 1 ] && break
+    sleep 2
+  done
+  [ "$(echo "SELECT 1;" | q_sql)" = 1 ] || podman exec firefox-sync-fxa-db sh -c 'ls -la /var/run/mysqld /run 2>&1; grep -rh socket /etc/my.cnf /etc/mysql 2>/dev/null' || true
   q_none=$(printf '0%.0s' $(seq 31))1
   got="$(sh db/mysql/repair/avatar-restore.sh --emails "${q_none}" | q_sql)|$(sh db/mysql/repair/avatar-restore.sh --uid "${q_none}" --id "$(printf '0%.0s' $(seq 32))" --base https://profile.fxa.invalid | q_sql)"
   check "${got}" "|nothing changed: no account with that uid" "avatar-restore.sh --emails and the restore through podman exec -i firefox-sync-fxa-db (quadlets, ${FXA_DB}): a uid of no account, no email and nothing changed"

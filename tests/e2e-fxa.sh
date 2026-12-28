@@ -1221,10 +1221,13 @@ exit 1" "avatar-owners.sh without binary log files: fails, saying why"
     colls_before=$(profile_colls)
     columns_before=$(profile_columns)
     profile_convert avatar_providers utf8mb4_unicode_ci avatars utf8mb4_unicode_ci avatar_selected utf8mb4_unicode_ci
+    # an avatar stored under @base, as the bug leaves one (with the fix, the cases above may have
+    # deleted every row): the account's letter avatar, not selected
+    echo "${mono_row}" | doc_sql
     check "$(profile_colls)|$(avatar_restore "${avatar_uid}" "${avatar_id}" "${FXA_PROFILE_URL^^}/")|$(avatar_restore "${avatar_uid}" "${avatar_id}")" \
       "avatar_providers:utf8mb4_unicode_ci avatar_selected:utf8mb4_unicode_ci avatars:utf8mb4_unicode_ci |put back and selected ${url} for uid ${avatar_uid} (none selected before)${tail};$(undo_of put "${avatar_id}" "")|nothing changed: ${url} for uid ${avatar_uid} is already selected" \
       "the restore with fxa_profile's tables in utf8mb4_unicode_ci (MySQL): put back (@base in capitals), then nothing more"
-    echo "DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${avatar_uid}');" | doc_sql
+    echo "DELETE FROM fxa_profile.avatars WHERE id IN (UNHEX('${avatar_id}'), UNHEX('${mono_id}')) AND userId = UNHEX('${avatar_uid}');" | doc_sql
     # shellcheck disable=SC2046 # (the table and collation pairs)
     profile_convert $(tr ':' ' ' <<< "${colls_before}")
     check "$(profile_colls) $(profile_columns)" "${colls_before} ${columns_before}" "fxa_profile's tables back in their collations, each column's too (${colls_before% })"
