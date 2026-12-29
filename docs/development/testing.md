@@ -161,6 +161,7 @@ Tested on macOS on Apple silicon (arm64, HVF). macOS on Intel and Linux with KVM
 - `--render-units` on the running Quadlets (a setting, an `ADMIN_IMAGE` pin, `ADMIN_INSECURE_COOKIE`), and with the accounts on MariaDB (`FXA_LOG_LEVEL`): only the changed units written, the secrets kept, a second run changing nothing, the stack started again;
 - where the Sync server listens: `SYNC_EXPORT_PORT` of a new install on `127.0.0.1` (the answers, nginx, `PublishPort`, `ss`), an upgraded one keeping its value;
 - the bundled Caddy as a Quadlet (`PROXY=caddy`, `--render-units`): on the host's network and ports of its own, the Sync server through it with a certificate of Caddy's own CA, HTTP redirected to HTTPS; its units removed with `PROXY=own`.
+- with a MySQL server to run (`SYNC_DB=mysql`, or the accounts on MySQL, `FXA_DB=mysql` by default), on an Ubuntu host with `mysql-server` it stops first while the host's AppArmor profile for `mysqld` is loaded ([Troubleshooting](../troubleshooting.md#podman)): it would take the containers' MySQL too, whose socket is then not the one of the containers' client.
 
 ## Accounts
 
